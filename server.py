@@ -10,7 +10,7 @@ All HTTP transports are always active simultaneously:
 For local subprocess clients (Claude Desktop, Cursor, Windsurf, Claude Code):
   set MCP_TRANSPORT=stdio and run with `python server.py` (no HTTP server).
 
-All twenty MCP tools work identically across every transport.
+All twenty-eight MCP tools work identically across every transport.
 
 Tools:
   • get_last_activity
@@ -33,6 +33,14 @@ Tools:
   • get_power_history          (per-session power trend)
   • get_cycling_dynamics       (NP, TSS, IF, L/R balance, pedaling metrics)
   • get_lactate_threshold_trend (LTHR weekly trend)
+  • get_cycling_history        (NP, TSS, IF per ride and per week)
+  • compare_periods            (last N days vs the N before)
+  • get_intraday_day           (one day, hour by hour)
+  • get_activity_timeseries    (HR, speed, power along one activity)
+  • get_sleep_stages           (stage timeline of one night)
+  • get_strength_sets          (exercise sets, reps, weight)
+  • get_device_status          (last watch sync, data freshness)
+  • get_gear_stats             (distance per bike / shoe)
 
 Also provides a /health REST endpoint and a startup banner.
 """
@@ -77,13 +85,18 @@ from tools.schema import explore_schema  # noqa: E402
 from tools.stress import get_stress_body_battery  # noqa: E402
 from tools.records import get_personal_records  # noqa: E402
 from tools.training_status import get_training_status  # noqa: E402
-from tools.sleep_physiology import get_sleep_physiology  # noqa: E402
+from tools.sleep_physiology import get_sleep_physiology, get_sleep_stages  # noqa: E402
 from tools.activity_load import get_activity_load_history  # noqa: E402
 from tools.energy_balance import get_daily_energy_balance  # noqa: E402
 from tools.fitness_age import get_fitness_age  # noqa: E402
 from tools.power import get_peak_power, get_power_zones, get_power_history  # noqa: E402
-from tools.cycling_dynamics import get_cycling_dynamics  # noqa: E402
+from tools.cycling_dynamics import get_cycling_dynamics, get_cycling_history  # noqa: E402
 from tools.lactate import get_lactate_threshold_trend  # noqa: E402
+from tools.compare import compare_periods  # noqa: E402
+from tools.intraday import get_intraday_day  # noqa: E402
+from tools.timeseries import get_activity_timeseries  # noqa: E402
+from tools.strength import get_strength_sets  # noqa: E402
+from tools.device import get_device_status, get_gear_stats  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # MCP server
@@ -134,11 +147,11 @@ async def get_last_activity_tool() -> dict:
     (0–5), anaerobic_training_effect (0–5).  Fields not recorded by
     Garmin show as null.
 
-    Power note: only avg_power (duration-weighted average from lap data) is
-    available.  Normalized Power (NP) cannot be queried or calculated — the
-    upstream database does not store the required second-by-second data in a
-    form that can be aggregated without crashing the server.  Do not attempt
-    to compute or estimate NP.
+    Power note: avg_power is the duration-weighted average of lap averages;
+    many Garmin devices leave zero-power (coasting) seconds out of them, so it
+    can be closer to pedaling-only power.
+    Normalized Power for rides is available from get_cycling_dynamics_tool
+    and get_cycling_history_tool; do not estimate it yourself.
     """
     return await get_last_activity()
 
@@ -369,7 +382,8 @@ async def get_stress_body_battery_tool(days: int = 7) -> dict:
     days : list
         One entry per date (newest first), each containing:
         - stress       : high_min, medium_min, low_min, rest_min,
-                         total_stress_min
+                         total_stress_min (excluding rest),
+                         total_measured_min (including rest)
         - body_battery : at_wake, high, low, drained, charged
     summary
         Period averages and trend direction for body battery
@@ -408,11 +422,9 @@ async def get_personal_records_tool(sport_type: str = "all") -> dict:
     summary
         total_sports, total_activities, sport_list.
 
-    Power limitation: only avg_power (duration-weighted lap average) and
-    max_power (peak watt from ActivityGPS) are available.  Normalized Power
-    (NP) is impossible to calculate — do not attempt to query, compute, or
-    estimate it.  The database does not expose the necessary data without
-    transferring millions of raw samples, which will crash the server.
+    Power records cover avg_power (duration-weighted lap average) and
+    max_power (peak watt from ActivityGPS).  Normalized Power per ride is
+    available from get_cycling_history_tool.
     """
     return await get_personal_records(sport_type=sport_type)
 
@@ -623,7 +635,7 @@ async def get_peak_power_tool(activity_id: str) -> dict:
 
 
 @mcp.tool()
-async def get_power_zones_tool(activity_id: str, ftp: float = 211.0) -> dict:
+async def get_power_zones_tool(activity_id: str, ftp: float | None = None) -> dict:
     """
     Return time-in-zone distribution using Coggan 7-zone power model.
 
@@ -634,8 +646,11 @@ async def get_power_zones_tool(activity_id: str, ftp: float = 211.0) -> dict:
     ----------
     activity_id : str
         The activity ID.  Discoverable from get_recent_activities_tool.
-    ftp : float
-        Functional Threshold Power in watts.  Default 211.0.
+    ftp : float, optional
+        Functional Threshold Power in watts.  Omit unless the user gives one:
+        the athlete's own Garmin figure is then used: the FTP Garmin applied
+        to this ride (Normalized Power / Intensity Factor), else the one
+        applied to their latest ride.  Never guess a value.
 
     Returns
     -------
@@ -646,8 +661,10 @@ async def get_power_zones_tool(activity_id: str, ftp: float = 211.0) -> dict:
         Time at 0W (excluded from zone percentages).
     total_power_minutes
         Total pedaling time counted across all zones.
-    ftp_used
-        The FTP value applied (echoed back for transparency).
+    ftp_used / ftp_source
+        The FTP value applied and where it came from
+        ("parameter", "garmin_activity" or "garmin_latest").  With no ftp and no Garmin figure, zones is
+        null and data_note says to ask the user.
     """
     return await get_power_zones(activity_id=activity_id, ftp=ftp)
 
@@ -742,6 +759,171 @@ async def get_lactate_threshold_trend_tool(weeks: int = 12) -> dict:
         older firmware that doesn't estimate LTHR).
     """
     return await get_lactate_threshold_trend(weeks=weeks)
+
+
+@mcp.tool()
+async def get_cycling_history_tool(days: int = 90) -> dict:
+    """
+    Return cycling training stress over time.
+
+    Parameters
+    ----------
+    days : int
+        Look-back window in days.  Range: 7–730.  Default: 90.
+
+    Returns
+    -------
+    rides
+        Newest first: activity_id, date, sport_type, normalized_power (W),
+        training_stress_score, intensity_factor, left_pct, right_pct.
+    weeks
+        Newest first: week_label, week_start_date, rides, total_tss,
+        avg_intensity_factor, avg_normalized_power.
+    """
+    return await get_cycling_history(days=days)
+
+
+@mcp.tool()
+async def compare_periods_tool(days: int = 14) -> dict:
+    """
+    Compare the last N complete days (today excluded) with the N days before.
+
+    Parameters
+    ----------
+    days : int
+        Length of each period.  Range: 1–90.  Default: 14.
+
+    Returns
+    -------
+    current_period / previous_period
+        from, to, days_with_daily_stats.
+    comparison
+        For each of activities, duration_hours, distance_km, training_load,
+        elevation_gain_m, avg_sleep_score, avg_sleep_hours,
+        avg_overnight_hrv, avg_resting_hr, avg_stress_min (excluding rest),
+        avg_steps: {current, previous, change, change_pct}.
+    """
+    return await compare_periods(days=days)
+
+
+@mcp.tool()
+async def get_intraday_day_tool(date: str = "today") -> dict:
+    """
+    Return one local calendar day hour by hour.
+
+    Parameters
+    ----------
+    date : str
+        "today" (default), "yesterday" or YYYY-MM-DD.
+
+    Returns
+    -------
+    hours
+        One entry per hour with data: heart_rate {mean, min, max}, steps
+        (total), breathing (mean), stress (mean, 0–100), body_battery
+        {first, last, min, max}, hrv (mean, ms).  null = not recorded.
+    day
+        The same metrics over the whole day.
+    """
+    return await get_intraday_day(date=date)
+
+
+@mcp.tool()
+async def get_activity_timeseries_tool(activity_id: str, points: int = 120) -> dict:
+    """
+    Return how heart rate, speed, power etc. developed during one activity.
+
+    Parameters
+    ----------
+    activity_id : str
+        Discoverable from get_recent_activities_tool.
+    points : int
+        Maximum number of equal-duration buckets.  Range: 10–500.  Default: 120.
+
+    Returns
+    -------
+    series
+        In time order: minute (bucket start, from the first sample),
+        distance_km (cumulative) and the bucket means heart_rate, speed_kmh,
+        cadence, power_w, altitude_m, temperature_c.  Fields the device did
+        not record are omitted.  Averaging runs inside InfluxDB.
+    """
+    return await get_activity_timeseries(activity_id=activity_id, points=points)
+
+
+@mcp.tool()
+async def get_sleep_stages_tool(date: str = "latest") -> dict:
+    """
+    Return the sleep stage timeline of one night.
+
+    Parameters
+    ----------
+    date : str
+        "latest" (default) or the wake-up date as YYYY-MM-DD.
+
+    Returns
+    -------
+    stage_minutes
+        Total minutes of deep, light, rem, awake (and unmeasured) sleep.
+    timeline
+        In time order: start (local HH:MM), stage, minutes, avg_movement.
+    avg_movement
+        Mean Garmin movement level over the night (higher = more movement).
+    """
+    return await get_sleep_stages(date=date)
+
+
+@mcp.tool()
+async def get_strength_sets_tool(activity_id: str | None = None, limit: int = 10) -> dict:
+    """
+    Return strength training sets and their HR zones.
+
+    Parameters
+    ----------
+    activity_id : str, optional
+        One session only.  Omit for the most recent sessions.
+    limit : int
+        Maximum sessions.  Range: 1–50.  Default: 10.
+
+    Returns
+    -------
+    sessions
+        Newest first: activity_id, activity_name, timestamp, total_sets,
+        total_reps, sets (set, exercise, set_type, reps, weight_kg,
+        duration_seconds), hr_zones (zone, minutes, low_boundary_bpm).
+    """
+    return await get_strength_sets(activity_id=activity_id, limit=limit)
+
+
+@mcp.tool()
+async def get_device_status_tool() -> dict:
+    """
+    Return when the watch last synced and how fresh the data is.
+
+    Call this when recent data looks missing.
+
+    Returns
+    -------
+    device, last_sync, hours_since_last_sync
+    newest_data
+        Latest timestamp per measurement that has data.
+    """
+    return await get_device_status()
+
+
+@mcp.tool()
+async def get_gear_stats_tool() -> dict:
+    """
+    Return lifetime usage of bikes, shoes and other gear.
+
+    Returns
+    -------
+    gear
+        Longest distance first: name, type, status, total_distance_km,
+        total_activities, max_distance_km (null when no limit is set),
+        used_pct, as_of (snapshot date).
+    """
+    return await get_gear_stats()
 
 
 # ---------------------------------------------------------------------------

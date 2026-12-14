@@ -222,3 +222,27 @@ class TestBodyBatteryIntradayFields:
             f"Field 'BodyBatteryLevel' missing from BodyBatteryIntraday. "
             f"Available fields: {sorted(fields)}"
         )
+
+
+# -------------------------------------------------------------------
+# Optional measurements used by the newer tools (skipped when absent)
+# -------------------------------------------------------------------
+
+@pytest.mark.parametrize("measurement, fields", [
+    ("HeartRateIntraday", {"HeartRate"}),
+    ("StepsIntraday", {"StepsCount"}),
+    ("BreathingRateIntraday", {"BreathingRate"}),
+    ("SleepIntraday", {"SleepStageLevel", "SleepStageSeconds", "SleepMovementActivityLevel"}),
+    ("ActivityGPS", {"HeartRate", "Speed", "Cadence", "Altitude", "Distance"}),
+    ("CyclingDynamics", {"normalized_power", "intensity_factor", "training_stress_score"}),
+    ("DeviceSync", {"Device_Name"}),
+    ("GearStats", {"TotalDistance", "TotalActivities", "MaximumDistance"}),
+    ("StrengthExerciseSet", {"SetOrder", "Reps", "Weight_kg", "Duration_s"}),
+    ("StrengthHRZones", {"ZoneNumber", "SecsInZone", "ZoneLowBoundary"}),
+    ("ActivityLength", {"Index", "Elapsed_Time", "Strokes", "Swim_Stroke"}),
+])
+def test_optional_measurement_fields(measurements, measurement, fields):
+    if measurement not in measurements:
+        pytest.skip(f"{measurement} not written by this garmin-grafana setup")
+    missing = fields - _field_names(measurement)
+    assert not missing, f"{measurement} is missing fields: {missing}"

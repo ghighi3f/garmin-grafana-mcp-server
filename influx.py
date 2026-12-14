@@ -8,11 +8,11 @@ import re
 import logging
 import threading
 import atexit
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from utils import pick, safe_float, safe_int
+from utils import is_pace_sport, iso_week_label, pick, safe_float, safe_int, sport_matches
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +62,16 @@ MEASUREMENT_VO2_MAX = os.getenv("MEASUREMENT_VO2_MAX", "VO2_Max")
 MEASUREMENT_RACE_PREDICTIONS = os.getenv("MEASUREMENT_RACE_PREDICTIONS", "RacePredictions")
 MEASUREMENT_BODY_COMPOSITION = os.getenv("MEASUREMENT_BODY_COMPOSITION", "BodyComposition")
 MEASUREMENT_CYCLING_DYNAMICS = os.getenv("MEASUREMENT_CYCLING_DYNAMICS", "CyclingDynamics")
+
+# Measurements used by the intraday, strength, swim, device and gear tools
+MEASUREMENT_HEART_RATE_INTRADAY = os.getenv("MEASUREMENT_HEART_RATE_INTRADAY", "HeartRateIntraday")
+MEASUREMENT_STEPS_INTRADAY = os.getenv("MEASUREMENT_STEPS_INTRADAY", "StepsIntraday")
+MEASUREMENT_BREATHING_INTRADAY = os.getenv("MEASUREMENT_BREATHING_INTRADAY", "BreathingRateIntraday")
+MEASUREMENT_ACTIVITY_LENGTH = os.getenv("MEASUREMENT_ACTIVITY_LENGTH", "ActivityLength")
+MEASUREMENT_STRENGTH_SETS = os.getenv("MEASUREMENT_STRENGTH_SETS", "StrengthExerciseSet")
+MEASUREMENT_STRENGTH_HR_ZONES = os.getenv("MEASUREMENT_STRENGTH_HR_ZONES", "StrengthHRZones")
+MEASUREMENT_DEVICE_SYNC = os.getenv("MEASUREMENT_DEVICE_SYNC", "DeviceSync")
+MEASUREMENT_GEAR_STATS = os.getenv("MEASUREMENT_GEAR_STATS", "GearStats")
 
 # Intraday measurements for live "today" data
 MEASUREMENT_STRESS_INTRADAY = os.getenv("MEASUREMENT_STRESS_INTRADAY", "StressIntraday")
@@ -133,12 +143,13 @@ FIELD_ACHIEVABLE_FITNESS_AGE  = os.getenv("FIELD_ACHIEVABLE_FITNESS_AGE",  "achi
 MEASUREMENT_LACTATE_THRESHOLD      = os.getenv("MEASUREMENT_LACTATE_THRESHOLD",      "LactateThreshold")
 FIELD_LACTATE_THRESHOLD_HR_RUNNING = os.getenv("FIELD_LACTATE_THRESHOLD_HR_RUNNING", "HeartRateThreshold_RUNNING")
 
-# Sports that use pace (min/km) instead of speed (km/h)
+# Examples of sports that use pace (min/km); see utils.is_pace_sport for the rule
 PACE_SPORTS: frozenset[str] = frozenset({
     "running", "run",
     "swimming", "swim",
-    "walk", "hiking",
-    "trail_running", "trail running",
+    "walk", "walking", "hiking",
+    "trail_running", "trail running", "treadmill_running",
+    "lap_swimming", "open_water_swimming",
 })
 
 # ---------------------------------------------------------------------------
@@ -234,6 +245,24 @@ def _utc_to_local_date(ts) -> str | None:
     return ts.astimezone(QUERY_TZ).strftime("%Y-%m-%d")
 
 
+def local_week_label(ts) -> str | None:
+    """ISO week label of a timestamp's calendar date in QUERY_TIMEZONE."""
+    return iso_week_label(_utc_to_local_date(ts))
+
+
+def bucket_week_label(ts) -> str | None:
+    """ISO week label for a Monday-anchored weekly bucket start.
+
+    Shifted 12 h so that a bucket starting at Monday 00:00 (local or UTC)
+    never falls back onto Sunday after time zone conversion.
+    """
+    if not ts:
+        return None
+    if isinstance(ts, str):
+        ts = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    return local_week_label(ts + timedelta(hours=12))
+
+
 def normalise_activity(row: dict) -> dict:
     """
     Map raw InfluxDB field names (which vary across garmin-grafana versions)
@@ -286,8 +315,8 @@ def normalise_activity(row: dict) -> dict:
 
     # Pace (min/km) for run/swim/walk/hike; speed (km/h) for cycling/row/etc.
     if avg_speed_kmh and avg_speed_kmh > 0:
-        avg_pace = round(60.0 / avg_speed_kmh, 2) if sport in PACE_SPORTS else None
-        avg_speed_out = avg_speed_kmh if sport not in PACE_SPORTS else None
+        avg_pace = round(60.0 / avg_speed_kmh, 2) if is_pace_sport(sport) else None
+        avg_speed_out = avg_speed_kmh if not is_pace_sport(sport) else None
     else:
         avg_pace = None
         avg_speed_out = None
@@ -345,6 +374,8 @@ def normalise_activity(row: dict) -> dict:
         "aerobic_training_effect": safe_float(pick(row, FIELD_AEROBIC_TE, "aerobicTrainingEffect", "aerobic_te")),
         "anaerobic_training_effect": safe_float(pick(row, FIELD_ANAEROBIC_TE, "anaerobicTrainingEffect", "anaerobic_te")),
         "hr_zones": hr_zones,
+        "moderate_intensity_min": safe_float(row.get("moderateIntensityMinutes")),
+        "vigorous_intensity_min": safe_float(row.get("vigorousIntensityMinutes")),
     }
 
 
@@ -403,6 +434,14 @@ def normalise_daily_stats(row: dict) -> dict:
         "floors_descended": safe_float(pick(row, "floorsDescended", "floors_descended")),
         "floors_ascended_meters": safe_float(pick(row, "floorsAscendedInMeters", "floors_ascended_in_meters")),
         "floors_descended_meters": safe_float(pick(row, "floorsDescendedInMeters", "floors_descended_in_meters")),
+        "min_avg_hr": safe_float(row.get("minAvgHeartRate")),
+        "max_avg_hr": safe_float(row.get("maxAvgHeartRate")),
+        "stress_measurement_total_min": _secs_to_mins(row.get("totalStressDuration")),
+        "stress_rest_pct": safe_float(row.get("restStressPercentage")),
+        "stress_low_pct": safe_float(row.get("lowStressPercentage")),
+        "stress_medium_pct": safe_float(row.get("mediumStressPercentage")),
+        "stress_high_pct": safe_float(row.get("highStressPercentage")),
+        "uncategorized_stress_pct": safe_float(row.get("uncategorizedStressPercentage")),
     }
 
 
@@ -459,7 +498,7 @@ def normalise_lap(row: dict, sport: str = "unknown") -> dict:
         round(max_speed_raw, 2) if max_speed_raw else None
     )
 
-    avg_pace = round(60.0 / avg_speed_kmh, 2) if avg_speed_kmh and avg_speed_kmh > 0 and sport in PACE_SPORTS else None
+    avg_pace = round(60.0 / avg_speed_kmh, 2) if avg_speed_kmh and avg_speed_kmh > 0 and is_pace_sport(sport) else None
 
     return {
         "index": index,
@@ -467,14 +506,19 @@ def normalise_lap(row: dict, sport: str = "unknown") -> dict:
         "elapsed_time_minutes": elapsed_min,
         "avg_hr": safe_float(pick(row, "Avg_HR", "avg_hr")),
         "max_hr": safe_float(pick(row, "Max_HR", "max_hr")),
-        "avg_speed_kmh": avg_speed_kmh if sport not in PACE_SPORTS else None,
-        "max_speed_kmh": max_speed_kmh if sport not in PACE_SPORTS else None,
+        "avg_speed_kmh": avg_speed_kmh if not is_pace_sport(sport) else None,
+        "max_speed_kmh": max_speed_kmh if not is_pace_sport(sport) else None,
         "avg_pace_min_per_km": avg_pace,
         "calories": safe_int(pick(row, "Calories", "calories")),
         "avg_cadence": safe_float(pick(row, "Avg_Cadence", "avg_cadence")),
         "avg_power": safe_float(pick(row, "Avg_Power", "avg_power")),
         "avg_temperature_c": safe_float(pick(row, "Avg_Temperature", "avg_temperature")),
         "standing_duration_seconds": safe_float(pick(row, "Standing_Duration", "standing_duration")),
+        "ascent_m": safe_float(row.get("Ascent")),
+        "descent_m": safe_float(row.get("Descent")),
+        "cycles": safe_int(row.get("Cycles")),
+        "avg_stroke_distance_m": safe_float(row.get("Avg_Stroke_Distance")),
+        "lengths": safe_int(row.get("Lengths")),
     }
 
 
@@ -542,6 +586,17 @@ def _normalise_training_readiness(row: dict) -> dict:
 # ---------------------------------------------------------------------------
 # InfluxQL queries (v1)
 # ---------------------------------------------------------------------------
+
+def _flux_week_start(days: int) -> str:
+    """Local Monday 00:00 (as UTC ISO) at least *days* ago: the first full weekly window."""
+    start = datetime.now(QUERY_TZ) - timedelta(days=days)
+    monday = (start - timedelta(days=start.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    return monday.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# Prefix for Flux queries whose weekly windows must follow QUERY_TIMEZONE
+_FLUX_LOCATION = f'import "timezone"\noption location = timezone.location(name: "{_QUERY_TZ_NAME}")\n'
+
 
 def _v1_query(q: str) -> list[dict]:
     client = _v1_client()
@@ -612,43 +667,83 @@ def ping() -> bool:
         return False
 
 
+def _dedup_activities(rows: list[dict]) -> list[dict]:
+    """One row per activity, in the order given, without "END" marker rows.
+
+    garmin-grafana writes a "No Activity" end marker for every activity, and
+    one copy of each row per device, so rows must be collapsed before any
+    limit is applied.
+    """
+    groups: dict[Any, list[dict]] = {}
+    for r in rows:
+        if str(pick(r, "sport_type", "sport", "activityType", "activity_type") or "").lower() == "no activity":
+            continue
+        key = pick(r, "Activity_ID", "ActivityID") or r.get("time") or r.get("_time")
+        groups.setdefault(str(key), []).append(r)
+    return [max(g, key=_non_null_count) for g in groups.values()]
+
+
+def _query_activity_rows(days: int | None) -> list[dict]:
+    """Deduplicated raw ActivitySummary rows, newest first (all time if days is None)."""
+    try:
+        if INFLUXDB_VERSION == 2:
+            q = f'''
+            from(bucket: "{INFLUXDB_DATABASE}")
+              |> range(start: -{days or 3650}d)
+              |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_ACTIVITIES}")
+              |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+              |> group()
+              |> sort(columns: ["_time"], desc: true)
+            '''
+            rows = _v2_query(q)
+        else:
+            where = f"WHERE time >= now() - {days}d " if days else ""
+            rows = _v1_query(
+                f'SELECT * FROM "{MEASUREMENT_ACTIVITIES}" {where}ORDER BY time DESC'
+            )
+    except Exception as exc:
+        raise ConnectionError(str(exc)) from exc
+    return _dedup_activities(rows)
+
+
+def _backfill_lap_metrics(activities: list[dict]) -> list[dict]:
+    """Fill avg_power / avg_cadence from ActivityLap (ActivitySummary has neither)."""
+    missing = [
+        a for a in activities
+        if a.get("activity_id") and (a.get("avg_power") is None or a.get("avg_cadence") is None)
+    ]
+    if not missing:
+        return activities
+    stamps = [str(a["timestamp"]) for a in missing if a.get("timestamp")]
+    lap_metrics = _query_all_lap_power(min(stamps)[:10] if stamps else None)
+    for act in missing:
+        power, cadence = lap_metrics.get(str(act["activity_id"]), (None, None))
+        if act.get("avg_power") is None:
+            act["avg_power"] = power
+        if act.get("avg_cadence") is None:
+            act["avg_cadence"] = cadence
+    return activities
+
+
+def _activities(days: int | None, sport_type: str | None, limit: int | None) -> list[dict]:
+    """Normalised activities, newest first, filtered then limited."""
+    try:
+        sport_type = sanitize_sport_type(sport_type)
+    except ValueError:
+        sport_type = None  # invalid input → no filter
+    activities = [normalise_activity(r) for r in _query_activity_rows(days)]
+    activities = [a for a in activities if sport_matches(sport_type, a["sport_type"])]
+    return _backfill_lap_metrics(activities[:limit])
+
+
 def query_last_activity() -> dict | None:
     """
     Return the single most-recent activity row, normalised.
-    Returns None if the measurement is empty or unreachable.
+    Returns None if there is none; raises ConnectionError if unreachable.
     """
-    raw_rows: list[dict] = []
-
-    if INFLUXDB_VERSION == 2:
-        q = f'''
-        from(bucket: "{INFLUXDB_DATABASE}")
-          |> range(start: -365d)
-          |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_ACTIVITIES}")
-          |> last()
-          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-        '''
-        try:
-            raw_rows = _v2_query(q)
-        except Exception as exc:
-            raise ConnectionError(str(exc)) from exc
-    else:
-        # Fetch a small window so we can skip "No Activity" sentinel rows
-        q = (
-            f'SELECT * FROM "{MEASUREMENT_ACTIVITIES}" '
-            f'ORDER BY time DESC LIMIT 5'
-        )
-        try:
-            raw_rows = _v1_query(q)
-        except Exception as exc:
-            raise ConnectionError(str(exc)) from exc
-
-    if not raw_rows:
-        return None
-    for row in raw_rows:
-        normalised = normalise_activity(row)
-        if normalised.get("sport_type") != "no activity":
-            return normalised
-    return None
+    # Look at the last year first: it keeps the /health probe cheap
+    rows = _activities(365, None, 1) or _activities(None, None, 1)
+    return rows[0] if rows else None
 
 
 def query_recent_activities(days: int, sport_type: str | None, limit: int) -> list[dict]:
@@ -656,70 +751,7 @@ def query_recent_activities(days: int, sport_type: str | None, limit: int) -> li
     Return activity rows for the last `days` days, optionally filtered
     by sport_type, newest-first, capped at `limit`.
     """
-    try:
-        sport_type = sanitize_sport_type(sport_type)
-    except ValueError:
-        sport_type = None  # invalid input → no filter
-
-    raw_rows: list[dict] = []
-
-    if INFLUXDB_VERSION == 2:
-        sport_filter = ""
-        if sport_type:
-            sport_filter = (
-                f'|> filter(fn: (r) => r["sport_type"] =~ /.*{sport_type}.*/i'
-                f' or r["sport"] =~ /.*{sport_type}.*/i'
-                f' or r["activityType"] =~ /.*{sport_type}.*/i)'
-            )
-        q = f'''
-        from(bucket: "{INFLUXDB_DATABASE}")
-          |> range(start: -{days}d)
-          |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_ACTIVITIES}")
-          {sport_filter}
-          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-          |> sort(columns: ["_time"], desc: true)
-          |> limit(n: {limit})
-        '''
-        try:
-            raw_rows = _v2_query(q)
-        except Exception as exc:
-            raise ConnectionError(str(exc)) from exc
-    else:
-        sport_clause = ""
-        if sport_type:
-            # Regex match: catches sub-sports (e.g. "cycling" matches
-            # "road_biking" won't, but "cycling" matches "indoor_cycling").
-            sport_clause = (
-                f" AND (\"sport_type\" =~ /.*{sport_type}.*/"
-                f" OR \"sport\" =~ /.*{sport_type}.*/"
-                f" OR \"activityType\" =~ /.*{sport_type}.*/)"
-            )
-        q = (
-            f'SELECT * FROM "{MEASUREMENT_ACTIVITIES}" '
-            f"WHERE time >= now() - {days}d"
-            f"{sport_clause} "
-            f"ORDER BY time DESC LIMIT {limit}"
-        )
-        try:
-            raw_rows = _v1_query(q)
-        except Exception as exc:
-            raise ConnectionError(str(exc)) from exc
-
-    activities = [
-        a for a in (normalise_activity(r) for r in raw_rows)
-        if a.get("sport_type") != "no activity"
-    ]
-    # Dedup by activity_id — garmin-grafana writes one row per device for the
-    # same activity (e.g. Edge 540 + Forerunner); keep the first occurrence.
-    seen_ids: set = set()
-    deduped: list[dict] = []
-    for a in activities:
-        aid = a.get("activity_id")
-        if aid is None or aid not in seen_ids:
-            deduped.append(a)
-            if aid is not None:
-                seen_ids.add(aid)
-    return deduped
+    return _activities(days, sport_type, limit)
 
 
 def query_resting_hr_weekly(weeks: int) -> list[dict]:
@@ -732,10 +764,10 @@ def query_resting_hr_weekly(weeks: int) -> list[dict]:
     try:
         if INFLUXDB_VERSION == 2:
             q = f'''
-            from(bucket: "{INFLUXDB_DATABASE}")
-              |> range(start: -{days}d)
+            {_FLUX_LOCATION}from(bucket: "{INFLUXDB_DATABASE}")
+              |> range(start: {_flux_week_start(days)})
               |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_RESTING_HR}")
-              |> aggregateWindow(every: 1w, fn: mean, createEmpty: false)
+              |> aggregateWindow(every: 1w, offset: 4d, timeSrc: "_start", fn: mean, createEmpty: false)
               |> yield(name: "mean")
             '''
             return _v2_query(q)
@@ -744,7 +776,7 @@ def query_resting_hr_weekly(weeks: int) -> list[dict]:
                 f'SELECT MEAN("{FIELD_RESTING_HR}") AS avg_rhr '
                 f'FROM "{MEASUREMENT_RESTING_HR}" '
                 f'WHERE time >= now() - {days}d '
-                f"GROUP BY time(1w) fill(none) tz('{_QUERY_TZ_NAME}')"
+                f"GROUP BY time(1w, 4d) fill(none) tz('{_QUERY_TZ_NAME}')"
             )
             return _v1_query(q)
     except Exception as exc:
@@ -762,10 +794,10 @@ def query_hrv_weekly(weeks: int) -> list[dict]:
     try:
         if INFLUXDB_VERSION == 2:
             q = f'''
-            from(bucket: "{INFLUXDB_DATABASE}")
-              |> range(start: -{days}d)
+            {_FLUX_LOCATION}from(bucket: "{INFLUXDB_DATABASE}")
+              |> range(start: {_flux_week_start(days)})
               |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_HRV}")
-              |> aggregateWindow(every: 1w, fn: mean, createEmpty: false)
+              |> aggregateWindow(every: 1w, offset: 4d, timeSrc: "_start", fn: mean, createEmpty: false)
               |> yield(name: "mean")
             '''
             return _v2_query(q)
@@ -774,7 +806,7 @@ def query_hrv_weekly(weeks: int) -> list[dict]:
                 f'SELECT MEAN("{FIELD_HRV}") AS avg_hrv '
                 f'FROM "{MEASUREMENT_HRV}" '
                 f'WHERE time >= now() - {days}d '
-                f"GROUP BY time(1w) fill(none) tz('{_QUERY_TZ_NAME}')"
+                f"GROUP BY time(1w, 4d) fill(none) tz('{_QUERY_TZ_NAME}')"
             )
             return _v1_query(q)
     except Exception as exc:
@@ -1059,10 +1091,10 @@ def query_vo2max_weekly(weeks: int) -> list[dict]:
     try:
         if INFLUXDB_VERSION == 2:
             q = f'''
-            from(bucket: "{INFLUXDB_DATABASE}")
-              |> range(start: -{days}d)
+            {_FLUX_LOCATION}from(bucket: "{INFLUXDB_DATABASE}")
+              |> range(start: {_flux_week_start(days)})
               |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_VO2_MAX}")
-              |> aggregateWindow(every: 1w, fn: last, createEmpty: false)
+              |> aggregateWindow(every: 1w, offset: 4d, timeSrc: "_start", fn: last, createEmpty: false)
               |> yield(name: "last")
             '''
             return _v2_query(q)
@@ -1072,7 +1104,7 @@ def query_vo2max_weekly(weeks: int) -> list[dict]:
                 f'LAST("{FIELD_VO2_MAX_CYCLING}") AS vo2max_cycling '
                 f'FROM "{MEASUREMENT_VO2_MAX}" '
                 f'WHERE time >= now() - {days}d '
-                f"GROUP BY time(1w) fill(none) tz('{_QUERY_TZ_NAME}')"
+                f"GROUP BY time(1w, 4d) fill(none) tz('{_QUERY_TZ_NAME}')"
             )
             return _v1_query(q)
     except Exception as exc:
@@ -1086,10 +1118,10 @@ def query_race_predictions_weekly(weeks: int) -> list[dict]:
     try:
         if INFLUXDB_VERSION == 2:
             q = f'''
-            from(bucket: "{INFLUXDB_DATABASE}")
-              |> range(start: -{days}d)
+            {_FLUX_LOCATION}from(bucket: "{INFLUXDB_DATABASE}")
+              |> range(start: {_flux_week_start(days)})
               |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_RACE_PREDICTIONS}")
-              |> aggregateWindow(every: 1w, fn: last, createEmpty: false)
+              |> aggregateWindow(every: 1w, offset: 4d, timeSrc: "_start", fn: last, createEmpty: false)
               |> yield(name: "last")
             '''
             return _v2_query(q)
@@ -1101,7 +1133,7 @@ def query_race_predictions_weekly(weeks: int) -> list[dict]:
                 f'LAST("{FIELD_RACE_MARATHON}") AS time_marathon '
                 f'FROM "{MEASUREMENT_RACE_PREDICTIONS}" '
                 f'WHERE time >= now() - {days}d '
-                f"GROUP BY time(1w) fill(none) tz('{_QUERY_TZ_NAME}')"
+                f"GROUP BY time(1w, 4d) fill(none) tz('{_QUERY_TZ_NAME}')"
             )
             return _v1_query(q)
     except Exception as exc:
@@ -1115,19 +1147,19 @@ def query_weight_weekly(weeks: int) -> list[dict]:
     try:
         if INFLUXDB_VERSION == 2:
             q = f'''
-            from(bucket: "{INFLUXDB_DATABASE}")
-              |> range(start: -{days}d)
+            {_FLUX_LOCATION}from(bucket: "{INFLUXDB_DATABASE}")
+              |> range(start: {_flux_week_start(days)})
               |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_BODY_COMPOSITION}")
-              |> aggregateWindow(every: 1w, fn: last, createEmpty: false)
+              |> aggregateWindow(every: 1w, offset: 4d, timeSrc: "_start", fn: last, createEmpty: false)
               |> yield(name: "last")
             '''
             return _v2_query(q)
         else:
             q = (
-                f'SELECT LAST("{FIELD_WEIGHT}") AS weight '
+                f'SELECT LAST("{FIELD_WEIGHT}") AS weight, LAST("bmi") AS bmi '
                 f'FROM "{MEASUREMENT_BODY_COMPOSITION}" '
                 f'WHERE time >= now() - {days}d '
-                f"GROUP BY time(1w) fill(none) tz('{_QUERY_TZ_NAME}')"
+                f"GROUP BY time(1w, 4d) fill(none) tz('{_QUERY_TZ_NAME}')"
             )
             return _v1_query(q)
     except Exception as exc:
@@ -1204,34 +1236,12 @@ def query_tag_keys(measurement: str) -> list[str]:
         return []
 
 
-def query_activity_hr_zones(days: int, limit: int) -> list[dict]:
+def query_activity_hr_zones(days: int) -> list[dict]:
     """
-    Return raw activity rows with HR zone fields for aggregation.
+    Return one raw row per activity with HR zone fields for aggregation.
     Sport filtering is done in Python for consistency with field-name flexibility.
     """
-    if INFLUXDB_VERSION == 2:
-        q = f'''
-        from(bucket: "{INFLUXDB_DATABASE}")
-          |> range(start: -{days}d)
-          |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_ACTIVITIES}")
-          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-          |> sort(columns: ["_time"], desc: true)
-          |> limit(n: {limit})
-        '''
-        try:
-            return _v2_query(q)
-        except Exception as exc:
-            raise ConnectionError(str(exc)) from exc
-    else:
-        q = (
-            f'SELECT * FROM "{MEASUREMENT_ACTIVITIES}" '
-            f'WHERE time >= now() - {days}d '
-            f'ORDER BY time DESC LIMIT {limit}'
-        )
-        try:
-            return _v1_query(q)
-        except Exception as exc:
-            raise ConnectionError(str(exc)) from exc
+    return _query_activity_rows(days)
 
 
 def query_all_activities() -> list[dict]:
@@ -1239,53 +1249,7 @@ def query_all_activities() -> list[dict]:
     Return ALL activities from ActivitySummary (no time/limit filter),
     deduplicated and normalised.  Used for personal records computation.
     """
-    if INFLUXDB_VERSION == 2:
-        q = f'''
-        from(bucket: "{INFLUXDB_DATABASE}")
-          |> range(start: -3650d)
-          |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_ACTIVITIES}")
-          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-          |> sort(columns: ["_time"], desc: true)
-        '''
-        try:
-            raw_rows = _v2_query(q)
-        except Exception as exc:
-            raise ConnectionError(str(exc)) from exc
-    else:
-        q = (
-            f'SELECT * FROM "{MEASUREMENT_ACTIVITIES}" '
-            f'ORDER BY time DESC'
-        )
-        try:
-            raw_rows = _v1_query(q)
-        except Exception as exc:
-            raise ConnectionError(str(exc)) from exc
-
-    deduped = _dedup_rows(raw_rows)
-    activities = [
-        a for a in (normalise_activity(r) for r in deduped)
-        if a.get("sport_type") != "no activity"
-    ]
-
-    # Backfill power/cadence from ActivityLap for activities that lack them
-    missing_ids = [
-        a["activity_id"] for a in activities
-        if a.get("activity_id") and a.get("avg_power") is None
-    ]
-    if missing_ids:
-        lap_power = _query_all_lap_power()
-        for act in activities:
-            aid = act.get("activity_id")
-            if not aid:
-                continue
-            entry = lap_power.get(str(aid))
-            if entry is None:
-                continue
-            pw, cad = entry
-            if act.get("avg_power") is None and pw is not None:
-                act["avg_power"] = pw
-            if act.get("avg_cadence") is None and cad is not None:
-                act["avg_cadence"] = cad
+    activities = _activities(None, None, None)
 
     # Backfill max_power from ActivityGPS (single server-side MAX aggregate)
     gps_max = _query_all_max_power_from_gps()
@@ -1298,10 +1262,11 @@ def query_all_activities() -> list[dict]:
     return activities
 
 
-def _query_all_lap_power() -> dict[str, tuple[float | None, float | None]]:
+def _query_all_lap_power(since: str | None = None) -> dict[str, tuple[float | None, float | None]]:
     """
     Bulk-fetch Avg_Power and Avg_Cadence from all ActivityLap rows,
-    compute duration-weighted averages per ActivityID.
+    compute duration-weighted averages per ActivityID.  `since` (YYYY-MM-DD)
+    limits the scan to laps from that day on.
 
     Returns {activity_id: (weighted_avg_power, weighted_avg_cadence)}.
     """
@@ -1309,16 +1274,14 @@ def _query_all_lap_power() -> dict[str, tuple[float | None, float | None]]:
         if INFLUXDB_VERSION == 2:
             q = f'''
             from(bucket: "{INFLUXDB_DATABASE}")
-              |> range(start: -3650d)
+              |> range(start: {since or "-3650d"})
               |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_ACTIVITY_LAP}")
               |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
             '''
             raw = _v2_query(q)
         else:
-            q = (
-                f'SELECT * FROM "{MEASUREMENT_ACTIVITY_LAP}" '
-                f'ORDER BY time ASC'
-            )
+            where = f"WHERE time >= '{since}T00:00:00Z' " if since else ""
+            q = f'SELECT * FROM "{MEASUREMENT_ACTIVITY_LAP}" {where}ORDER BY time ASC'
             raw = _v1_query(q)
     except Exception as exc:
         logger.debug("Lap power bulk query failed (non-fatal): %s", exc)
@@ -1592,7 +1555,7 @@ def query_fitness_age_weekly(weeks: int) -> list[dict]:
                 f'LAST("{FIELD_ACHIEVABLE_FITNESS_AGE}") AS achievable_age '
                 f'FROM "{MEASUREMENT_FITNESS_AGE}" '
                 f'WHERE time >= now() - {days}d '
-                f"GROUP BY time(1w) fill(none) tz('{_QUERY_TZ_NAME}')"
+                f"GROUP BY time(1w, 4d) fill(none) tz('{_QUERY_TZ_NAME}')"
             )
             raw = _v1_query(q)
         return raw
@@ -1608,57 +1571,7 @@ def query_activity_load_history(days: int, sport_type: str | None, limit: int) -
     fields (training_load, aerobic_training_effect, anaerobic_training_effect)
     are included automatically.
     """
-    try:
-        sport_type = sanitize_sport_type(sport_type)
-    except ValueError:
-        sport_type = None
-
-    raw_rows: list[dict] = []
-
-    if INFLUXDB_VERSION == 2:
-        sport_filter = ""
-        if sport_type:
-            sport_filter = (
-                f'|> filter(fn: (r) => r["sport_type"] =~ /.*{sport_type}.*/i'
-                f' or r["sport"] =~ /.*{sport_type}.*/i'
-                f' or r["activityType"] =~ /.*{sport_type}.*/i)'
-            )
-        q = f'''
-        from(bucket: "{INFLUXDB_DATABASE}")
-          |> range(start: -{days}d)
-          |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_ACTIVITIES}")
-          {sport_filter}
-          |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-          |> sort(columns: ["_time"], desc: true)
-          |> limit(n: {limit})
-        '''
-        try:
-            raw_rows = _v2_query(q)
-        except Exception as exc:
-            raise ConnectionError(str(exc)) from exc
-    else:
-        sport_clause = ""
-        if sport_type:
-            sport_clause = (
-                f" AND (\"sport_type\" =~ /.*{sport_type}.*/"
-                f" OR \"sport\" =~ /.*{sport_type}.*/"
-                f" OR \"activityType\" =~ /.*{sport_type}.*/)"
-            )
-        q = (
-            f'SELECT * FROM "{MEASUREMENT_ACTIVITIES}" '
-            f'WHERE time >= now() - {days}d{sport_clause} '
-            f'ORDER BY time DESC LIMIT {limit}'
-        )
-        try:
-            raw_rows = _v1_query(q)
-        except Exception as exc:
-            raise ConnectionError(str(exc)) from exc
-
-    deduped = _dedup_rows(raw_rows)
-    return [
-        a for a in (normalise_activity(r) for r in deduped)
-        if a.get("sport_type") != "no activity"
-    ]
+    return _activities(days, sport_type, limit)
 
 
 # ---------------------------------------------------------------------------
@@ -1836,62 +1749,6 @@ def query_activity_gps_stats(activity_id: str) -> dict:
         return {}
 
 
-def query_lap_power_bulk(days: int) -> dict[str, float]:
-    """
-    Return {activity_id: weighted_avg_power_watts} from ActivityLap for
-    activities in the last *days* days.
-
-    Duration-weighted across all laps per activity (same logic as
-    _query_all_lap_power but time-scoped to avoid scanning all history).
-    Returns {} silently on failure.
-    """
-    from collections import defaultdict
-    try:
-        if INFLUXDB_VERSION == 2:
-            q = f'''
-            from(bucket: "{INFLUXDB_DATABASE}")
-              |> range(start: -{days}d)
-              |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_ACTIVITY_LAP}")
-              |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-            '''
-            raw = _v2_query(q)
-        else:
-            q = (
-                f'SELECT "ActivityID", "Avg_Power", "Elapsed_Time" '
-                f'FROM "{MEASUREMENT_ACTIVITY_LAP}" '
-                f'WHERE time >= now() - {days}d '
-                f'ORDER BY time ASC'
-            )
-            raw = _v1_query(q)
-    except Exception as exc:
-        logger.debug("Lap power bulk (period) query failed (non-fatal): %s", exc)
-        return {}
-
-    deduped = _dedup_laps(raw)
-
-    by_activity: dict[str, list[dict]] = defaultdict(list)
-    for lap in deduped:
-        aid = lap.get("ActivityID") or lap.get("Activity_ID") or lap.get("activity_id")
-        if aid:
-            by_activity[str(aid)].append(lap)
-
-    result: dict[str, float] = {}
-    for aid, laps in by_activity.items():
-        total_val = 0.0
-        total_dur = 0.0
-        for lap in laps:
-            dur = safe_float(lap.get("Elapsed_Time") or lap.get("elapsed_time"))
-            if not dur or dur <= 0:
-                continue
-            pw = safe_float(lap.get("Avg_Power") or lap.get("avg_power"))
-            if pw is not None and pw > 0:
-                total_val += pw * dur
-                total_dur += dur
-        if total_dur > 0:
-            result[aid] = round(total_val / total_dur, 1)
-    return result
-
-
 def query_power_history_bulk(days: int) -> dict[str, float]:
     """
     Return {activity_id: total_work_kj} for all activities in the last *days*
@@ -1942,6 +1799,195 @@ def query_power_history_bulk(days: int) -> dict[str, float]:
 # Cycling dynamics query
 # ---------------------------------------------------------------------------
 
+def _ftp_from_rows(rows: list[dict]) -> float | None:
+    """FTP implied by the newest row with both Normalized Power and IF."""
+    for row in reversed(rows):
+        np_w = safe_float(row.get("normalized_power"))
+        intensity = safe_float(row.get("intensity_factor"))
+        if np_w and intensity:
+            return float(round(np_w / intensity))
+    return None
+
+
+def query_activity_ftp(activity_id: str) -> float | None:
+    """FTP the Garmin device applied to this ride (Normalized Power / IF)."""
+    try:
+        return _ftp_from_rows(query_rows(MEASUREMENT_CYCLING_DYNAMICS, activity_id=activity_id))
+    except ConnectionError:
+        return None
+
+
+def query_latest_ftp() -> float | None:
+    """FTP implied by the newest CyclingDynamics row in the last 180 days."""
+    try:
+        return _ftp_from_rows(
+            query_rows(MEASUREMENT_CYCLING_DYNAMICS, start=datetime.now(timezone.utc) - timedelta(days=180))
+        )
+    except ConnectionError:
+        return None
+
+
+def query_rows(
+    measurement: str,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    activity_id: str | None = None,
+) -> list[dict]:
+    """Raw rows of *measurement*, oldest first, each with an ISO "time" key.
+
+    `start` / `end` are aware datetimes (end exclusive).  Rows from several
+    devices are returned as they are; see utils.merge_by_time.
+    Raises ConnectionError on query failure, returns [] when there is no data.
+    """
+    if activity_id is not None and not str(activity_id).isdigit():
+        return []
+
+    def _iso(dt: datetime) -> str:
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    try:
+        if INFLUXDB_VERSION == 2:
+            span = f"start: {_iso(start) if start else '-3650d'}"
+            if end:
+                span += f", stop: {_iso(end)}"
+            tag = f'|> filter(fn: (r) => r["ActivityID"] == "{activity_id}")' if activity_id else ""
+            q = f'''
+            from(bucket: "{INFLUXDB_DATABASE}")
+              |> range({span})
+              |> filter(fn: (r) => r["_measurement"] == "{measurement}")
+              {tag}
+              |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+              |> group()
+              |> sort(columns: ["_time"], desc: false)
+            '''
+            rows = _v2_query(q)
+            for r in rows:
+                r["time"] = r["_time"].isoformat()
+            return rows
+        clauses = []
+        if start:
+            clauses.append(f"time >= '{_iso(start)}'")
+        if end:
+            clauses.append(f"time < '{_iso(end)}'")
+        if activity_id:
+            clauses.append(f"\"ActivityID\" = '{activity_id}'")
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        return _v1_query(f'SELECT * FROM "{measurement}" {where}ORDER BY time ASC')
+    except Exception as exc:
+        raise ConnectionError(str(exc)) from exc
+
+
+def query_latest_row(measurement: str) -> dict | None:
+    """Newest row of *measurement* with an ISO "time" key, or None.
+
+    Raises ConnectionError on query failure.
+    """
+    try:
+        if INFLUXDB_VERSION == 2:
+            q = f'''
+            from(bucket: "{INFLUXDB_DATABASE}")
+              |> range(start: -3650d)
+              |> filter(fn: (r) => r["_measurement"] == "{measurement}")
+              |> last()
+              |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+            '''
+            rows = _v2_query(q)
+            if not rows:
+                return None
+            row = max(rows, key=lambda r: r["_time"])
+            row["time"] = row["_time"].isoformat()
+            return row
+        rows = _v1_query(f'SELECT * FROM "{measurement}" ORDER BY time DESC LIMIT 1')
+        return rows[0] if rows else None
+    except Exception as exc:
+        raise ConnectionError(str(exc)) from exc
+
+
+def query_latest_time(measurement: str) -> str | None:
+    """ISO timestamp of the newest row in *measurement*, or None."""
+    try:
+        if INFLUXDB_VERSION == 2:
+            # last() per series, then the newest in Python: merging tables
+            # whose _value types differ (string vs number) would fail in Flux.
+            q = f'''
+            from(bucket: "{INFLUXDB_DATABASE}")
+              |> range(start: -3650d)
+              |> filter(fn: (r) => r["_measurement"] == "{measurement}")
+              |> last()
+              |> keep(columns: ["_time"])
+            '''
+            rows = _v2_query(q)
+            return max(r["_time"] for r in rows).isoformat() if rows else None
+        row = query_latest_row(measurement)
+        return row["time"] if row else None
+    except Exception as exc:
+        logger.debug("Latest-time query failed for %s (non-fatal): %s", measurement, exc)
+        return None
+
+
+_GPS_MEAN_FIELDS = ("HeartRate", "Speed", "Cadence", "Power", "Altitude", "Temperature")
+
+
+def query_activity_gps_buckets(activity_id: str, points: int) -> tuple[str | None, list[dict]]:
+    """Averages of one activity's ActivityGPS samples over about *points* equal time buckets.
+
+    The bucketing runs inside InfluxDB, so at most ~points rows are returned
+    however long the activity is.  Returns (first sample time, rows); each row
+    has "time" (bucket start), the mean of every field in _GPS_MEAN_FIELDS and
+    the bucket's max "Distance".  Raises ConnectionError on query failure.
+    """
+    if not str(activity_id).isdigit():
+        return None, []
+    try:
+        if INFLUXDB_VERSION == 2:
+            base = f'''
+            from(bucket: "{INFLUXDB_DATABASE}")
+              |> range(start: -3650d)
+              |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_ACTIVITY_GPS}")
+              |> filter(fn: (r) => r["ActivityID"] == "{activity_id}")
+            '''
+            ends = _v2_query(base + '''
+              |> filter(fn: (r) => r["_field"] == "DurationSeconds")
+              |> group()
+              |> reduce(fn: (r, accumulator) => ({first: if r._time < accumulator.first then r._time else accumulator.first,
+                                                   last: if r._time > accumulator.last then r._time else accumulator.last}),
+                        identity: {first: 2100-01-01T00:00:00Z, last: 1970-01-01T00:00:00Z})
+            ''')
+            if not ends:
+                return None, []
+            first, last = ends[0]["first"], ends[0]["last"]
+            width = max(1, int((last - first).total_seconds() // points) + 1)
+            fields = " or ".join(f'r["_field"] == "{f}"' for f in _GPS_MEAN_FIELDS)
+            rows: dict = {}
+            for flt, fn in ((fields, "mean"), ('r["_field"] == "Distance"', "max")):
+                q = base + f'''
+              |> filter(fn: (r) => {flt})
+              |> group(columns: ["_field"])
+              |> aggregateWindow(every: {width}s, fn: {fn}, timeSrc: "_start", createEmpty: false)
+            '''
+                for r in _v2_query(q):
+                    rows.setdefault(r["_time"], {"time": r["_time"].isoformat()})[r["_field"]] = r["_value"]
+            return first.isoformat(), [rows[t] for t in sorted(rows)]
+
+        where = f"WHERE \"ActivityID\" = '{activity_id}'"
+        first = _v1_query(f'SELECT "DurationSeconds" FROM "{MEASUREMENT_ACTIVITY_GPS}" {where} ORDER BY time ASC LIMIT 1')
+        last = _v1_query(f'SELECT "DurationSeconds" FROM "{MEASUREMENT_ACTIVITY_GPS}" {where} ORDER BY time DESC LIMIT 1')
+        if not first:
+            return None, []
+        start = datetime.fromisoformat(first[0]["time"].replace("Z", "+00:00"))
+        end = datetime.fromisoformat(last[0]["time"].replace("Z", "+00:00"))
+        width = max(1, int((end - start).total_seconds() // points) + 1)
+        means = ", ".join(f'MEAN("{f}") AS "{f}"' for f in _GPS_MEAN_FIELDS)
+        rows = _v1_query(
+            f'SELECT {means}, MAX("Distance") AS "Distance" FROM "{MEASUREMENT_ACTIVITY_GPS}" '
+            f"{where} AND time >= '{first[0]['time']}' AND time <= '{last[0]['time']}' "
+            f"GROUP BY time({width}s, {int(start.timestamp()) % width}s) fill(none)"
+        )
+        return first[0]["time"], rows
+    except Exception as exc:
+        raise ConnectionError(str(exc)) from exc
+
+
 def query_cycling_dynamics(activity_id: str) -> dict:
     """
     Return cycling dynamics for one activity from the CyclingDynamics measurement.
@@ -1984,11 +2030,11 @@ def query_lactate_threshold(weeks: int) -> list[dict]:
     try:
         if INFLUXDB_VERSION == 2:
             q = f'''
-            from(bucket: "{INFLUXDB_DATABASE}")
-              |> range(start: -{days}d)
+            {_FLUX_LOCATION}from(bucket: "{INFLUXDB_DATABASE}")
+              |> range(start: {_flux_week_start(days)})
               |> filter(fn: (r) => r["_measurement"] == "{MEASUREMENT_LACTATE_THRESHOLD}")
               |> filter(fn: (r) => r["_field"] == "{FIELD_LACTATE_THRESHOLD_HR_RUNNING}")
-              |> aggregateWindow(every: 1w, fn: last, createEmpty: false)
+              |> aggregateWindow(every: 1w, offset: 4d, timeSrc: "_start", fn: last, createEmpty: false)
             '''
             return _v2_query(q)
         else:
@@ -1996,7 +2042,7 @@ def query_lactate_threshold(weeks: int) -> list[dict]:
                 f'SELECT LAST("{FIELD_LACTATE_THRESHOLD_HR_RUNNING}") AS hr_threshold '
                 f'FROM "{MEASUREMENT_LACTATE_THRESHOLD}" '
                 f'WHERE time >= now() - {days}d '
-                f"GROUP BY time(1w) fill(none) tz('{_QUERY_TZ_NAME}')"
+                f"GROUP BY time(1w, 4d) fill(none) tz('{_QUERY_TZ_NAME}')"
             )
             return _v1_query(q)
     except Exception as exc:

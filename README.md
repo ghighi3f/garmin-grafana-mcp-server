@@ -525,7 +525,7 @@ Daily stress breakdown and body battery trend over 7–30 days. Surfaces systemi
 | `days` | int | `7` | 7–30 |
 
 **Returns:**
-- Per-day: stress minutes (high/medium/low/rest) + body battery (at wake, high, low, drained, charged)
+- Per-day: stress minutes (high/medium/low/rest), `total_stress_min` (excluding rest), `total_measured_min` (including rest) + body battery (at wake, high, low, drained, charged)
 - Summary: period averages + trend direction (`"improving"` / `"declining"` / `"stable"` for body battery; `"improving"` / `"worsening"` / `"stable"` for stress)
 
 ### `get_personal_records`
@@ -676,7 +676,7 @@ Returns time-in-zone distribution using the Coggan 7-zone model, computed from p
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `activity_id` | str | — | Activity ID |
-| `ftp` | float | `211.0` | Functional Threshold Power in watts |
+| `ftp` | float | derived | Functional Threshold Power in watts. When omitted: the FTP Garmin applied to this ride (Normalized Power / Intensity Factor), else to the latest ride. No built-in default |
 
 **Zone boundaries:**
 
@@ -690,7 +690,7 @@ Returns time-in-zone distribution using the Coggan 7-zone model, computed from p
 | Zone 6 | Anaerobic | 120–150% FTP |
 | Zone 7 | Neuromuscular | > 150% FTP |
 
-**Returns per zone:** `minutes`, `pct_of_power_time`, `min_watts`, `max_watts`. Also returns `coasting_minutes`, `total_power_minutes`, and `ftp_used`.
+**Returns per zone:** `minutes`, `pct_of_power_time`, `min_watts`, `max_watts`. Also returns `coasting_minutes`, `total_power_minutes`, `ftp_used` and `ftp_source`.
 
 ### `get_power_history`
 
@@ -734,6 +734,66 @@ Returns weekly-sampled lactate threshold heart rate (LTHR) and its trend. LTHR i
 - `data_note` — present instead of the above when no `LactateThreshold` data is found (e.g. older firmware)
 
 > **Graceful degradation:** if the `LactateThreshold` measurement is absent from your InfluxDB (requires Garmin device firmware that estimates LTHR automatically), the tool returns a `data_note` explaining why rather than an error.
+
+---
+
+### `get_cycling_history`
+
+Normalized Power, TSS, Intensity Factor and left/right balance per ride, plus weekly TSS totals.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `days` | int | `90` | Look-back window (7–730) |
+
+### `compare_periods`
+
+The last N complete days against the N days before: activities, hours, distance, training load, elevation, sleep, HRV, resting HR, stress and steps.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `days` | int | `14` | Length of each period (1–90) |
+
+### `get_intraday_day`
+
+One day hour by hour: heart rate, steps, breathing, stress, Body Battery and HRV.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `date` | str | `"today"` | `today`, `yesterday` or `YYYY-MM-DD` |
+
+### `get_activity_timeseries`
+
+Heart rate, speed, cadence, power, altitude and temperature along one activity, averaged into equal time buckets.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `activity_id` | str | — | Activity ID |
+| `points` | int | `120` | Maximum buckets (10–500) |
+
+### `get_sleep_stages`
+
+Timeline of deep, light, REM and awake periods with movement.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `date` | str | `"latest"` | Wake-up date `YYYY-MM-DD` |
+
+### `get_strength_sets`
+
+Exercise, reps, weight and duration per set, plus HR zones.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `activity_id` | str | all | One session only |
+| `limit` | int | `10` | Maximum sessions (1–50) |
+
+### `get_device_status`
+
+Last watch sync and the newest timestamp per measurement. No parameters.
+
+### `get_gear_stats`
+
+Distance, activity count and share of the distance limit per bike or shoe. Requires `gear` in the fetcher's `FETCH_SELECTION`. No parameters.
 
 ---
 
@@ -800,6 +860,14 @@ Override these if your garmin-grafana schema uses different measurement names:
 | `MEASUREMENT_FITNESS_AGE` | `FitnessAge` |
 | `MEASUREMENT_CYCLING_DYNAMICS` | `CyclingDynamics` |
 | `MEASUREMENT_LACTATE_THRESHOLD` | `LactateThreshold` |
+| `MEASUREMENT_HEART_RATE_INTRADAY` | `HeartRateIntraday` |
+| `MEASUREMENT_STEPS_INTRADAY` | `StepsIntraday` |
+| `MEASUREMENT_BREATHING_INTRADAY` | `BreathingRateIntraday` |
+| `MEASUREMENT_ACTIVITY_LENGTH` | `ActivityLength` |
+| `MEASUREMENT_STRENGTH_SETS` | `StrengthExerciseSet` |
+| `MEASUREMENT_STRENGTH_HR_ZONES` | `StrengthHRZones` |
+| `MEASUREMENT_DEVICE_SYNC` | `DeviceSync` |
+| `MEASUREMENT_GEAR_STATS` | `GearStats` |
 
 ### Field names
 
@@ -903,8 +971,13 @@ garmin-grafana-mcp-server/
 │   ├── energy_balance.py  — get_daily_energy_balance
 │   ├── fitness_age.py     — get_fitness_age
 │   ├── lactate.py         — get_lactate_threshold_trend
-│   └── cycling_dynamics.py — get_cycling_dynamics
-│   └── power.py           — get_peak_power, get_power_zones, get_power_history
+│   ├── cycling_dynamics.py — get_cycling_dynamics, get_cycling_history
+│   ├── power.py           — get_peak_power, get_power_zones, get_power_history
+│   ├── compare.py         — compare_periods
+│   ├── intraday.py        — get_intraday_day
+│   ├── timeseries.py      — get_activity_timeseries
+│   ├── strength.py        — get_strength_sets
+│   └── device.py          — get_device_status, get_gear_stats
 ├── Dockerfile
 ├── docker-compose.yml     — Docker deployment (external garmin-grafana network)
 ├── .env.example           — Configuration template

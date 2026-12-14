@@ -11,7 +11,7 @@ from collections import defaultdict
 from typing import Any
 
 import influx
-from utils import iso_week_label, week_start_from_label
+from utils import week_start_from_label
 
 
 # ---------------------------------------------------------------------------
@@ -61,10 +61,7 @@ async def get_weekly_load_summary(weeks: int = 4) -> dict[str, Any]:
     # Map ISO week label → avg resting HR
     rhr_by_week: dict[str, float | None] = {}
     for r in rhr_rows:
-        ts = r.get("time") or r.get("_time")
-        if ts and hasattr(ts, "isoformat"):
-            ts = ts.isoformat()
-        label = iso_week_label(str(ts)) if ts else None
+        label = influx.bucket_week_label(r.get("time") or r.get("_time"))
         val = r.get("avg_rhr") or r.get("mean") or r.get("_value")
         if label and val is not None:
             try:
@@ -75,10 +72,7 @@ async def get_weekly_load_summary(weeks: int = 4) -> dict[str, Any]:
     # Map ISO week label → avg HRV
     hrv_by_week: dict[str, float | None] = {}
     for r in hrv_rows:
-        ts = r.get("time") or r.get("_time")
-        if ts and hasattr(ts, "isoformat"):
-            ts = ts.isoformat()
-        label = iso_week_label(str(ts)) if ts else None
+        label = influx.bucket_week_label(r.get("time") or r.get("_time"))
         val = r.get("avg_hrv") or r.get("mean") or r.get("_value")
         if label and val is not None:
             try:
@@ -100,7 +94,7 @@ async def get_weekly_load_summary(weeks: int = 4) -> dict[str, Any]:
     })
 
     for act in rows:
-        label = iso_week_label(act.get("timestamp"))
+        label = influx.local_week_label(act.get("timestamp"))
         if not label:
             continue
         sport = act.get("sport_type") or "unknown"

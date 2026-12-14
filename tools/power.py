@@ -115,7 +115,7 @@ async def get_peak_power(activity_id: str) -> dict[str, Any]:
 
 async def get_power_zones(
     activity_id: str,
-    ftp: float = 211.0,
+    ftp: float | None = None,
 ) -> dict[str, Any]:
     """
     Return time-in-zone distribution using Coggan 7-zone model.
@@ -134,7 +134,9 @@ async def get_power_zones(
 
     Parameters:
         activity_id – the activity ID
-        ftp         – Functional Threshold Power in watts (default 211.0)
+        ftp         – Functional Threshold Power in watts.  Omit to use the FTP
+                      the Garmin device applied to this ride (Normalized Power /
+                      Intensity Factor), else to the latest ride
 
     Returns:
         activity_id       – echoed back
@@ -147,10 +149,28 @@ async def get_power_zones(
     """
     if not activity_id or not str(activity_id).strip():
         return {"error": "activity_id is required"}
-    if ftp <= 0:
+    if ftp is not None and ftp <= 0:
         return {"error": "ftp must be a positive number"}
 
     activity_id = str(activity_id).strip()
+
+    ftp_source = "parameter"
+    if ftp is None:
+        ftp = await asyncio.to_thread(influx.query_activity_ftp, activity_id)
+        ftp_source = "garmin_activity"
+    if ftp is None:
+        ftp = await asyncio.to_thread(influx.query_latest_ftp)
+        ftp_source = "garmin_latest"
+        if ftp is None:
+            return {
+                "activity_id": activity_id,
+                "data_note": (
+                    "No Garmin FTP estimate available (needs a ride with cycling "
+                    "dynamics in the last 180 days). Ask the user for their FTP "
+                    "and pass it as ftp."
+                ),
+                "zones": None,
+            }
 
     powers = await asyncio.to_thread(influx.query_activity_gps_power_raw, activity_id)
 
@@ -198,6 +218,7 @@ async def get_power_zones(
     return {
         "activity_id": activity_id,
         "ftp_used": ftp,
+        "ftp_source": ftp_source,
         "zones": zones,
         "coasting_minutes": round(coasting / 60.0, 2),
         "total_power_minutes": round(total_power_seconds / 60.0, 2),
@@ -229,12 +250,10 @@ async def get_power_history(
     """
     days = max(1, min(days, 90))
 
-    # Run all three bulk queries in parallel — no N+1
     try:
-        activities, work_by_id, lap_power = await asyncio.gather(
-            asyncio.to_thread(influx.query_activity_load_history, days, sport_type, 100),
+        activities, work_by_id = await asyncio.gather(
+            asyncio.to_thread(influx.query_activity_load_history, days, sport_type, 1000),
             asyncio.to_thread(influx.query_power_history_bulk, days),
-            asyncio.to_thread(influx.query_lap_power_bulk, days),
         )
     except ConnectionError as exc:
         return {
@@ -242,13 +261,6 @@ async def get_power_history(
             "hint": "Is garmin-grafana running? Check docker ps",
             "detail": str(exc),
         }
-
-    # Backfill avg_power from laps for activities missing it in ActivitySummary
-    for act in activities:
-        if act.get("avg_power") is None:
-            aid = str(act.get("activity_id") or "")
-            if aid and aid in lap_power:
-                act["avg_power"] = lap_power[aid]
 
     # Filter to activities that have power data
     power_activities = [a for a in activities if a.get("avg_power") is not None]

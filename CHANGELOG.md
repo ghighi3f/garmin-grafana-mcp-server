@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-14
+
+### Added
+
+- New tools: `get_cycling_history`, `compare_periods`, `get_intraday_day`,
+  `get_activity_timeseries`, `get_sleep_stages`, `get_strength_sets`,
+  `get_device_status`, `get_gear_stats`.
+- Previously dropped fields: min/max average HR and stress percentages (daily);
+  HR zone boundaries, VO2max, elevation loss, BMR calories, pool length and
+  swim lengths (activity details); ascent, descent, cycles, stroke distance and
+  lengths (laps); half/marathon seconds and BMI (fitness trend).
+
+### Changed
+
+- `total_stress_min` in `get_stress_body_battery` now excludes rest, matching
+  `get_daily_energy_balance`; the old figure is `total_measured_min`.
+- `get_power_zones` no longer has a built-in FTP. When `ftp` is omitted it uses
+  the FTP Garmin applied to that ride (Normalized Power / Intensity Factor),
+  else to the latest ride, reports `ftp_source`, and asks for a value if
+  there is none.
+- The `cycling` sport filter includes every bike type (road, mountain, gravel,
+  e-bike, virtual rides).
+- Every running, walking, swimming and hiking type reports pace instead of
+  speed (e.g. `walking`, `lap_swimming`, `treadmill_running`, `virtual_run`).
+- New env overrides for the measurements the new tools read:
+  `MEASUREMENT_HEART_RATE_INTRADAY`, `MEASUREMENT_STEPS_INTRADAY`,
+  `MEASUREMENT_BREATHING_INTRADAY`, `MEASUREMENT_ACTIVITY_LENGTH`,
+  `MEASUREMENT_STRENGTH_SETS`, `MEASUREMENT_STRENGTH_HR_ZONES`,
+  `MEASUREMENT_DEVICE_SYNC`, `MEASUREMENT_GEAR_STATS`.
+
+### Fixed
+
+- Activity lists returned far fewer rows than `limit` because end markers and
+  per-device copies were counted against it.
+- Recent/last activities had no `avg_power` or `avg_cadence`.
+- `get_training_zones` counted activities recorded by two devices twice.
+- `intensity_minutes` was always null in load history.
+- `moving_duration_minutes` showed seconds for activities under 5 minutes.
+- Weekly averages ran Thursday–Wednesday; weeks now start on Monday.
+- Lactate threshold trend direction was inverted.
+- Tool descriptions no longer claim Normalized Power is unavailable.
+- Personal records no longer discard average heart rates of 185 bpm or more.
+
 ## [1.9.0] - 2026-06-30
 
 ### Changed
@@ -17,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (newest first), exposing the full historical time series stored in the
   `TrainingStatus` measurement so callers can inspect how status has changed
   across recent syncs.
+
 ## [1.8.0] - 2026-05-04
 
 ### Added

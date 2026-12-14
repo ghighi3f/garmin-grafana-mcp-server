@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-14
+
+### Fixed
+
+- `get_intraday_day` could undercount steps when two devices stored different
+  counts for the same 15 minutes; the higher count is now used.
+- Daily tools now explicitly keep the daily-stats row with the most steps when
+  a day has one row per device.
+
 ## [1.10.0] - 2026-12-14
 
 ### Added

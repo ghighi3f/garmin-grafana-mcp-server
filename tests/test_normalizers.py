@@ -1021,6 +1021,21 @@ class TestMergeByTime:
         assert [r["StepsCount"] for r in merge_by_time(rows)] == [3, 5]
 
 
+class TestConflictingStepCopies:
+    ROWS = [{"time": "a", "StepsCount": 200, "Device": "Edge"},
+            {"time": "a", "StepsCount": 900, "Device": "Watch"}]
+
+    def test_hourly_view_takes_the_higher_count_in_any_order(self):
+        for rows in (self.ROWS, self.ROWS[::-1]):
+            assert merge_by_time(rows, ("StepsCount",))[0]["StepsCount"] == 900
+
+    def test_daily_stats_keep_the_higher_count_in_any_order(self):
+        rows = [{"time": "d", "totalSteps": 5224, "a": 1, "b": 1},
+                {"time": "d", "totalSteps": 10935, "a": 1}]
+        for order in (rows, rows[::-1]):
+            assert influx._dedup_rows(order)[0]["totalSteps"] == 10935
+
+
 class TestBucketByHour:
     def test_summaries(self):
         t = datetime.datetime(2026, 12, 1, 9, 0)

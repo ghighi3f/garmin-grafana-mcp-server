@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.2] - 2026-12-14
+
+### Fixed
+- The server crashed on startup in images and fresh installs built after the release of `mcp` 2.0. `requirements.txt` now requires `mcp` below 2.
+- Publishing now starts the built image and checks `/health` before pushing it.
+
 ## [1.10.1] - 2026-12-14
 
 ### Fixed

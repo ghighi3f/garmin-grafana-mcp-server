@@ -11,7 +11,7 @@ import asyncio
 from typing import Any
 
 import influx
-from utils import safe_float
+from utils import parse_activity_id, safe_float
 
 
 # ---------------------------------------------------------------------------
@@ -52,7 +52,7 @@ def _rolling_avg_max(values: list[int], window: int) -> int | None:
 # Tool implementations
 # ---------------------------------------------------------------------------
 
-async def get_peak_power(activity_id: str) -> dict[str, Any]:
+async def get_peak_power(activity_id: int | str) -> dict[str, Any]:
     """
     Return peak power efforts and coasting statistics for a single activity.
 
@@ -70,10 +70,9 @@ async def get_peak_power(activity_id: str) -> dict[str, Any]:
         total_work_kj       – total mechanical work (kJ) from Accumulated_Power
         data_points         – number of 1-second samples available
     """
-    if not activity_id or not str(activity_id).strip():
-        return {"error": "activity_id is required"}
-
-    activity_id = str(activity_id).strip()
+    activity_id = parse_activity_id(activity_id)
+    if activity_id is None:
+        return {"error": "activity_id must be the numeric ID returned by get_recent_activities"}
 
     powers, gps_stats = await asyncio.gather(
         asyncio.to_thread(influx.query_activity_gps_power_raw, activity_id),
@@ -114,7 +113,7 @@ async def get_peak_power(activity_id: str) -> dict[str, Any]:
 
 
 async def get_power_zones(
-    activity_id: str,
+    activity_id: int | str,
     ftp: float | None = None,
 ) -> dict[str, Any]:
     """
@@ -147,12 +146,11 @@ async def get_power_zones(
         total_power_minutes – total pedaling time counted in zones
         data_points       – total 1-second samples
     """
-    if not activity_id or not str(activity_id).strip():
-        return {"error": "activity_id is required"}
+    activity_id = parse_activity_id(activity_id)
+    if activity_id is None:
+        return {"error": "activity_id must be the numeric ID returned by get_recent_activities"}
     if ftp is not None and ftp <= 0:
         return {"error": "ftp must be a positive number"}
-
-    activity_id = str(activity_id).strip()
 
     ftp_source = "parameter"
     if ftp is None:

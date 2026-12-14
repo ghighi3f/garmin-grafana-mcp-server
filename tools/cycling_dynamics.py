@@ -22,10 +22,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import influx
-from utils import mean, pick, safe_float, week_start_from_label
+from utils import mean, parse_activity_id, pick, safe_float, week_start_from_label
 
 
-async def get_cycling_dynamics(activity_id: str) -> dict[str, Any]:
+async def get_cycling_dynamics(activity_id: int | str) -> dict[str, Any]:
     """
     Return cycling dynamics for a single activity.
 
@@ -50,10 +50,9 @@ async def get_cycling_dynamics(activity_id: str) -> dict[str, Any]:
         right_pedal     – same structure as left_pedal
         data_note       – present (instead of the above) when no data found
     """
-    if not activity_id or not str(activity_id).strip():
-        return {"error": "activity_id is required"}
-
-    activity_id = str(activity_id).strip()
+    activity_id = parse_activity_id(activity_id)
+    if activity_id is None:
+        return {"error": "activity_id must be the numeric ID returned by get_recent_activities"}
 
     row = await asyncio.to_thread(influx.query_cycling_dynamics, activity_id)
 
@@ -112,9 +111,9 @@ async def get_cycling_dynamics(activity_id: str) -> dict[str, Any]:
 
 def build_cycling_history(rows: list[dict]) -> dict[str, Any]:
     """Per-ride entries (newest first) and weekly TSS from CyclingDynamics rows."""
-    rides: dict[str, dict] = {}
+    rides: dict[int | None, dict] = {}
     for row in rows:
-        aid = str(pick(row, "ActivityID", "Activity_ID"))
+        aid = parse_activity_id(pick(row, "ActivityID", "Activity_ID"))
         target = rides.setdefault(aid, {})
         for key, val in row.items():
             if val is not None:

@@ -10,15 +10,15 @@ import asyncio
 from typing import Any
 
 import influx
-from utils import pick, safe_float, safe_int
+from utils import parse_activity_id, pick, safe_float, safe_int
 
 
 def build_sessions(set_rows: list[dict], zone_rows: list[dict]) -> list[dict]:
     """Group set and zone rows by activity, newest first, one copy per device."""
-    sessions: dict[str, dict] = {}
+    sessions: dict[int | None, dict] = {}
 
     def _session(row):
-        aid = str(pick(row, "Activity_ID", "ActivityID"))
+        aid = parse_activity_id(pick(row, "Activity_ID", "ActivityID"))
         return sessions.setdefault(aid, {
             "activity_id": aid,
             "activity_name": row.get("ActivityName"),
@@ -63,9 +63,14 @@ def build_sessions(set_rows: list[dict], zone_rows: list[dict]) -> list[dict]:
     return out
 
 
-async def get_strength_sets(activity_id: str | None = None, limit: int = 10) -> dict[str, Any]:
+async def get_strength_sets(activity_id: int | str | None = None, limit: int = 10) -> dict[str, Any]:
     """Return strength sessions, or just the one with *activity_id*."""
-    activity_id = str(activity_id or "").strip() or None
+    if activity_id is None or not str(activity_id).strip():
+        activity_id = None  # all sessions
+    else:
+        activity_id = parse_activity_id(activity_id)
+        if activity_id is None:
+            return {"error": "activity_id must be the numeric ID returned by get_recent_activities"}
     limit = max(1, min(limit, 50))
     try:
         set_rows, zone_rows = await asyncio.gather(

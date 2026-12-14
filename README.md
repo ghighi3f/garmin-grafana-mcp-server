@@ -471,7 +471,7 @@ Detailed breakdown of a single activity: HR zones, training effect, per-lap spli
 
 | Parameter | Type | Description |
 |---|---|---|
-| `activity_id` | str | Activity ID from `get_recent_activities` |
+| `activity_id` | int \| str | Activity ID from `get_recent_activities` |
 
 ### `get_fitness_trend`
 
@@ -654,7 +654,7 @@ Returns rolling-window peak power efforts for a single activity, computed from p
 
 | Parameter | Type | Description |
 |---|---|---|
-| `activity_id` | str | Activity ID from `get_recent_activities` |
+| `activity_id` | int \| str | Activity ID from `get_recent_activities` |
 
 **Returns:**
 
@@ -675,7 +675,7 @@ Returns time-in-zone distribution using the Coggan 7-zone model, computed from p
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `activity_id` | str | — | Activity ID |
+| `activity_id` | int \| str | — | Activity ID |
 | `ftp` | float | derived | Functional Threshold Power in watts. When omitted: the FTP Garmin applied to this ride (Normalized Power / Intensity Factor), else to the latest ride. No built-in default |
 
 **Zone boundaries:**
@@ -711,7 +711,7 @@ Returns advanced pedaling efficiency metrics for a single activity. Requires the
 
 | Parameter | Type | Description |
 |---|---|---|
-| `activity_id` | str | Activity ID from `get_recent_activities` |
+| `activity_id` | int \| str | Activity ID from `get_recent_activities` |
 
 **Returns:**
 - `power` — `normalized_power` (W), `training_stress_score`, `intensity_factor`, `left_right_balance` (`{left_pct, right_pct}`)
@@ -767,7 +767,7 @@ Heart rate, speed, cadence, power, altitude and temperature along one activity, 
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `activity_id` | str | — | Activity ID |
+| `activity_id` | int \| str | — | Activity ID |
 | `points` | int | `120` | Maximum buckets (10–500) |
 
 ### `get_sleep_stages`
@@ -784,7 +784,7 @@ Exercise, reps, weight and duration per set, plus HR zones.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `activity_id` | str | all | One session only |
+| `activity_id` | int \| str | all | One session only |
 | `limit` | int | `10` | Maximum sessions (1–50) |
 
 ### `get_device_status`
@@ -922,7 +922,7 @@ Override these if your garmin-grafana schema uses different measurement names:
 | `MCP_HOST` | `0.0.0.0` | Bind address |
 | `MCP_PORT` | `8765` | Bind port |
 | `MCP_TRANSPORT` | `http` | Set to `stdio` for subprocess clients (Claude Desktop, Cursor, Windsurf). Leave unset for all HTTP deployments — both SSE and Streamable HTTP are always active. |
-| `ALLOWED_HOSTS` | *(empty)* | DNS-rebinding allow-list (e.g. `pi5.local:*,localhost:*`) |
+| `ALLOWED_HOSTS` | *(empty)* | DNS-rebinding allow-list (e.g. `pi5.local:*,localhost:*`) for `/mcp` and `/sse` |
 
 ### Timezone
 

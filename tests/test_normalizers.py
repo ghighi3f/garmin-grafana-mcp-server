@@ -126,7 +126,7 @@ class TestNormaliseActivity:
     # -- A realistic garmin-grafana row (camelCase, metres, seconds) --------
     FULL_ROW = {
         "time": "2024-06-15T08:30:00Z",
-        "Activity_ID": "abc123",
+        "Activity_ID": "123456",
         "activityType": "Running",
         "distance": 10500.0,            # metres
         "elapsedDuration": 3120.0,       # seconds (52 min)
@@ -145,7 +145,7 @@ class TestNormaliseActivity:
 
     def test_full_row_basic_fields(self):
         result = normalise_activity(self.FULL_ROW)
-        assert result["activity_id"] == "abc123"
+        assert result["activity_id"] == 123456
         assert result["sport_type"] == "running"
         assert result["timestamp"] == "2024-06-15T08:30:00Z"
 
@@ -273,9 +273,9 @@ class TestNormaliseActivity:
     def test_activity_id_variants(self):
         """Should pick activity ID from multiple possible field names."""
         for key in ("Activity_ID", "ActivityID", "activity_id", "activityId"):
-            row = {key: "id-999"}
+            row = {key: "999"}
             result = normalise_activity(row)
-            assert result["activity_id"] == "id-999", f"Failed for key: {key}"
+            assert result["activity_id"] == 999, f"Failed for key: {key}"
 
 
 # ===================================================================
@@ -1075,6 +1075,7 @@ class TestCyclingHistory:
                "normalized_power": 180.0, "intensity_factor": 0.75}
         out = build_cycling_history([row, dict(row)])
         assert len(out["rides"]) == 1 and out["weeks"][0]["total_tss"] == 50.0
+        assert out["rides"][0]["activity_id"] == 1
 
 
 class TestBuildComparison:
@@ -1092,6 +1093,7 @@ class TestStrengthSessions:
                "Weight_kg": -0.001, "ExerciseLabel": "PUSH_UP"}
         out = build_sessions([row, dict(row)], [])
         assert out[0]["total_sets"] == 1 and out[0]["sets"][0]["weight_kg"] is None
+        assert out[0]["activity_id"] == 1
 
 
 class TestPowerZonesFtp:

@@ -51,6 +51,8 @@ import os
 import sys
 import logging
 import asyncio
+import tomllib
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -101,10 +103,21 @@ from tools.device import get_device_status, get_gear_stats  # noqa: E402
 # ---------------------------------------------------------------------------
 # MCP server
 # ---------------------------------------------------------------------------
-from mcp.server.fastmcp import FastMCP  # noqa: E402
+from mcp.server.mcpserver import MCPServer  # noqa: E402
+from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
 
-mcp = FastMCP(
+
+def _version() -> str:
+    """Project version, reported to clients as serverInfo.version ("" if unknown)."""
+    try:
+        return tomllib.loads(Path(__file__).with_name("pyproject.toml").read_text())["project"]["version"]
+    except (OSError, KeyError, tomllib.TOMLDecodeError):
+        return ""
+
+
+mcp = MCPServer(
     "garmin-local",
+    version=_version(),
     instructions=(
         "Provides raw Garmin training data from a local InfluxDB instance "
         "populated by garmin-grafana. Covers activity summaries, lap splits, "
@@ -115,21 +128,17 @@ mcp = FastMCP(
     ),
 )
 
-# Configure DNS-rebinding protection.
-# ALLOWED_HOSTS accepts comma-separated "hostname:*" patterns.
-# When unset, protection is disabled so any hostname (e.g. pi5.pi-home) works.
-from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
 
-_allowed_hosts_raw = os.getenv("ALLOWED_HOSTS", "").strip()
-if _allowed_hosts_raw:
-    _allowed_hosts = [h.strip() for h in _allowed_hosts_raw.split(",") if h.strip()]
-    mcp.settings.transport_security = TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=_allowed_hosts,
-    )
-else:
-    mcp.settings.transport_security = TransportSecuritySettings(
-        enable_dns_rebinding_protection=False,
+def _transport_security() -> TransportSecuritySettings:
+    """DNS-rebinding protection for /mcp and /sse.
+
+    ALLOWED_HOSTS accepts comma-separated "hostname:*" patterns.  When unset,
+    protection is disabled so any hostname (e.g. pi5.pi-home) works.
+    """
+    hosts = [h.strip() for h in os.getenv("ALLOWED_HOSTS", "").split(",") if h.strip()]
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=bool(hosts),
+        allowed_hosts=hosts,
     )
 
 
@@ -251,14 +260,14 @@ async def get_daily_recovery_tool(days: int = 7) -> dict:
 
 
 @mcp.tool()
-async def get_activity_details_tool(activity_id: str) -> dict:
+async def get_activity_details_tool(activity_id: int | str) -> dict:
     """
     Return detailed breakdown of a single activity including HR zones,
     training effect, and per-lap splits.
 
     Parameters
     ----------
-    activity_id : str
+    activity_id : int or str
         The activity ID.  Discoverable from get_recent_activities_tool
         (each activity includes an activity_id field).
 
@@ -603,7 +612,7 @@ async def get_fitness_age_tool(weeks: int = 12) -> dict:
 
 
 @mcp.tool()
-async def get_peak_power_tool(activity_id: str) -> dict:
+async def get_peak_power_tool(activity_id: int | str) -> dict:
     """
     Return peak rolling-average power efforts for a single activity.
 
@@ -612,7 +621,7 @@ async def get_peak_power_tool(activity_id: str) -> dict:
 
     Parameters
     ----------
-    activity_id : str
+    activity_id : int or str
         The activity ID.  Discoverable from get_recent_activities_tool.
 
     Returns
@@ -635,7 +644,7 @@ async def get_peak_power_tool(activity_id: str) -> dict:
 
 
 @mcp.tool()
-async def get_power_zones_tool(activity_id: str, ftp: float | None = None) -> dict:
+async def get_power_zones_tool(activity_id: int | str, ftp: float | None = None) -> dict:
     """
     Return time-in-zone distribution using Coggan 7-zone power model.
 
@@ -644,7 +653,7 @@ async def get_power_zones_tool(activity_id: str, ftp: float | None = None) -> di
 
     Parameters
     ----------
-    activity_id : str
+    activity_id : int or str
         The activity ID.  Discoverable from get_recent_activities_tool.
     ftp : float, optional
         Functional Threshold Power in watts.  Omit unless the user gives one:
@@ -699,7 +708,7 @@ async def get_power_history_tool(days: int = 30, sport_type: str = "all") -> dic
 
 
 @mcp.tool()
-async def get_cycling_dynamics_tool(activity_id: str) -> dict:
+async def get_cycling_dynamics_tool(activity_id: int | str) -> dict:
     """
     Return cycling dynamics for a single activity.
 
@@ -709,7 +718,7 @@ async def get_cycling_dynamics_tool(activity_id: str) -> dict:
 
     Parameters
     ----------
-    activity_id : str
+    activity_id : int or str
         The activity ID.  Discoverable from get_recent_activities_tool
         (each activity includes an activity_id field).
 
@@ -829,13 +838,13 @@ async def get_intraday_day_tool(date: str = "today") -> dict:
 
 
 @mcp.tool()
-async def get_activity_timeseries_tool(activity_id: str, points: int = 120) -> dict:
+async def get_activity_timeseries_tool(activity_id: int | str, points: int = 120) -> dict:
     """
     Return how heart rate, speed, power etc. developed during one activity.
 
     Parameters
     ----------
-    activity_id : str
+    activity_id : int or str
         Discoverable from get_recent_activities_tool.
     points : int
         Maximum number of equal-duration buckets.  Range: 10–500.  Default: 120.
@@ -874,13 +883,13 @@ async def get_sleep_stages_tool(date: str = "latest") -> dict:
 
 
 @mcp.tool()
-async def get_strength_sets_tool(activity_id: str | None = None, limit: int = 10) -> dict:
+async def get_strength_sets_tool(activity_id: int | str | None = None, limit: int = 10) -> dict:
     """
     Return strength training sets and their HR zones.
 
     Parameters
     ----------
-    activity_id : str, optional
+    activity_id : int or str, optional
         One session only.  Omit for the most recent sessions.
     limit : int
         Maximum sessions.  Range: 1–50.  Default: 10.
@@ -930,7 +939,6 @@ async def get_gear_stats_tool() -> dict:
 # FastAPI app — all HTTP transports active simultaneously
 # ---------------------------------------------------------------------------
 from contextlib import asynccontextmanager  # noqa: E402
-from mcp.server.sse import SseServerTransport  # noqa: E402
 from starlette.requests import Request  # noqa: E402
 from starlette.responses import JSONResponse  # noqa: E402
 from starlette.routing import Mount, Route, Router  # noqa: E402
@@ -963,7 +971,8 @@ async def _health_response() -> dict:
 
 
 # ── Streamable HTTP (/mcp) ────────────────────────────────────────────────
-mcp_asgi = mcp.streamable_http_app()
+_security = _transport_security()
+mcp_asgi = mcp.streamable_http_app(transport_security=_security)
 
 
 @asynccontextmanager
@@ -977,42 +986,21 @@ async def health_check(request: Request) -> JSONResponse:
 
 
 # ── SSE transport (/sse + /messages/) ────────────────────────────────────
-# Pure ASGI callables — no framework wrapper, no response serialization.
-_sse = SseServerTransport("/messages/")
-
-
-async def _sse_handler(scope, receive, send):
-    async with _sse.connect_sse(scope, receive, send) as (read_stream, write_stream):
-        await mcp._mcp_server.run(
-            read_stream,
-            write_stream,
-            mcp._mcp_server.create_initialization_options(),
-        )
-
-
-async def _messages_handler(scope, receive, send):
-    await _sse.handle_post_message(scope, receive, send)
+# GET /sse and POST /messages/ from the SDK, plus /messages without the
+# trailing slash, which the server accepted before 1.11.
+_sse_routes = mcp.sse_app(transport_security=_security).routes
+_messages_app = next(r.app for r in _sse_routes if isinstance(r, Mount))
+_messages_alias = Route("/messages", endpoint=_messages_app, methods=["POST"])
+_messages_alias.app = _messages_app  # raw ASGI app, not a request handler
 
 
 # ── Root ASGI app ────────────────────────────────────────────────────────
-# Routes checked in order: SSE first (exact-path Route), then /health,
-# then streamable-HTTP catch-all (Mount).
-# Route.app is overridden because the constructor wraps the endpoint in
-# request_response(), but our SSE handlers are raw ASGI callables.
-_sse_route = Route("/sse", endpoint=lambda _: None, name="sse", methods=["GET"])
-_sse_route.app = _sse_handler
-
-_msg_route = Route("/messages/", endpoint=_messages_handler, methods=["POST"])
-_msg_route.app = _messages_handler
-_msg_route2 = Route("/messages", endpoint=_messages_handler, methods=["POST"])
-_msg_route2.app = _messages_handler
-_msg_route.app = _messages_handler
-
+# Routes checked in order: SSE, then /health, then the streamable-HTTP
+# catch-all (Mount).
 app = root_app = Router(
     routes=[
-        _sse_route,
-        _msg_route,
-        _msg_route2,
+        *_sse_routes,
+        _messages_alias,
         Route("/health", endpoint=health_check, methods=["GET"]),
         Mount("/", app=mcp_asgi),   # streamable-HTTP catch-all
     ],
@@ -1059,19 +1047,8 @@ def _print_banner() -> None:
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
     if MCP_TRANSPORT == "stdio":
-        from mcp.server.stdio import stdio_server  # noqa: E402
-
         _print_banner()
-
-        async def _run_stdio() -> None:
-            async with stdio_server() as (read_stream, write_stream):
-                await mcp._mcp_server.run(
-                    read_stream,
-                    write_stream,
-                    mcp._mcp_server.create_initialization_options(),
-                )
-
-        asyncio.run(_run_stdio())
+        asyncio.run(mcp.run_stdio_async())
     else:
         import uvicorn  # noqa: E402
 

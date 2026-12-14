@@ -28,6 +28,17 @@ def safe_int(val, default=None):
         return default
 
 
+def parse_activity_id(value) -> int | None:
+    """Activity ID given as int or str, as an int; None unless it is a positive number.
+
+    Every tool returns IDs as ints.  Accepting only digits also keeps
+    arbitrary text out of the InfluxDB queries the ID is placed in, and 0 is
+    refused because the queries treat a falsy ID as "no filter".
+    """
+    text = "" if value is None else str(value).strip()
+    return (int(text) or None) if text.isascii() and text.isdigit() else None
+
+
 # Fragments of Garmin activity type keys
 _CYCLING_FRAGMENTS = ("cycl", "bik", "ride")   # road_biking, e_bike_*, virtual_ride
 _PACE_FRAGMENTS = ("run", "walk", "swim", "hik")

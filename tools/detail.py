@@ -11,10 +11,10 @@ from typing import Any
 
 import influx
 from influx import normalise_activity, normalise_lap
-from utils import pick, safe_float, safe_int
+from utils import parse_activity_id, pick, safe_float, safe_int
 
 
-async def get_activity_details(activity_id: str) -> dict[str, Any]:
+async def get_activity_details(activity_id: int | str) -> dict[str, Any]:
     """
     Return detailed breakdown of a single activity by ID.
 
@@ -26,10 +26,9 @@ async def get_activity_details(activity_id: str) -> dict[str, Any]:
         laps          – per-lap splits with pace/speed, HR, cadence
         analysis_hints – pre-computed: fastest/slowest lap, HR drift %
     """
-    if not activity_id or not str(activity_id).strip():
-        return {"error": "activity_id is required"}
-
-    activity_id = str(activity_id).strip()
+    activity_id = parse_activity_id(activity_id)
+    if activity_id is None:
+        return {"error": "activity_id must be the numeric ID returned by get_recent_activities"}
 
     # -- 1. ActivitySummary --
     try:
@@ -156,7 +155,7 @@ async def get_activity_details(activity_id: str) -> dict[str, Any]:
     return result
 
 
-def _query_lengths(activity_id: str) -> list[dict]:
+def _query_lengths(activity_id: int) -> list[dict]:
     """Swim length rows; [] on failure, like the other detail queries."""
     try:
         return influx.query_rows(influx.MEASUREMENT_ACTIVITY_LENGTH, activity_id=activity_id)

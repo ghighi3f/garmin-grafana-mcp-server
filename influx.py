@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from utils import is_pace_sport, iso_week_label, pick, safe_float, safe_int, sport_matches
+from utils import is_pace_sport, iso_week_label, parse_activity_id, pick, safe_float, safe_int, sport_matches
 
 logger = logging.getLogger(__name__)
 
@@ -345,7 +345,7 @@ def normalise_activity(row: dict) -> dict:
         "zone_5_pct": _zone_pct(_zone_mins[4]),
     } if _total_zone_min > 0 else None
 
-    activity_id = pick(row, "Activity_ID", "ActivityID", "activity_id", "activityId")
+    activity_id = parse_activity_id(pick(row, "Activity_ID", "ActivityID", "activity_id", "activityId"))
     activity_name = pick(row, "activityName", "activity_name", "name")
 
     ts = row.get("time") or row.get("timestamp")
@@ -980,7 +980,7 @@ def _dedup_laps(rows: list[dict]) -> list[dict]:
     return out
 
 
-def query_activity_summary_by_id(activity_id: str) -> list[dict]:
+def query_activity_summary_by_id(activity_id: int) -> list[dict]:
     """
     Return raw ActivitySummary rows for a specific activity ID.
     May include sentinel rows — caller should filter activityType='No Activity'.
@@ -1034,7 +1034,7 @@ def query_activity_summary_by_id(activity_id: str) -> list[dict]:
             raise ConnectionError(str(exc)) from exc
 
 
-def query_activity_session_by_id(activity_id: str) -> list[dict]:
+def query_activity_session_by_id(activity_id: int) -> list[dict]:
     """
     Return raw ActivitySession rows for a specific activity ID.
     Returns [] silently if measurement doesn't exist.
@@ -1060,7 +1060,7 @@ def query_activity_session_by_id(activity_id: str) -> list[dict]:
         return []
 
 
-def query_activity_laps_by_id(activity_id: str) -> list[dict]:
+def query_activity_laps_by_id(activity_id: int) -> list[dict]:
     """
     Return raw ActivityLap rows for a specific activity ID, ordered by time ASC.
     Returns [] silently if measurement doesn't exist.
@@ -1581,7 +1581,7 @@ def query_activity_load_history(days: int, sport_type: str | None, limit: int) -
 # Power-meter query functions
 # ---------------------------------------------------------------------------
 
-def query_activity_gps_power_raw(activity_id: str) -> list[int]:
+def query_activity_gps_power_raw(activity_id: int) -> list[int]:
     """
     Return ordered list of per-second Power readings (watts) for one activity.
 
@@ -1633,7 +1633,7 @@ def query_activity_gps_power_raw(activity_id: str) -> list[int]:
         return []
 
 
-def query_activity_gps_stats(activity_id: str) -> dict:
+def query_activity_gps_stats(activity_id: int) -> dict:
     """
     Return aggregated power stats for a single activity from ActivityGPS.
 
@@ -1812,7 +1812,7 @@ def _ftp_from_rows(rows: list[dict]) -> float | None:
     return None
 
 
-def query_activity_ftp(activity_id: str) -> float | None:
+def query_activity_ftp(activity_id: int) -> float | None:
     """FTP the Garmin device applied to this ride (Normalized Power / IF)."""
     try:
         return _ftp_from_rows(query_rows(MEASUREMENT_CYCLING_DYNAMICS, activity_id=activity_id))
@@ -1834,7 +1834,7 @@ def query_rows(
     measurement: str,
     start: datetime | None = None,
     end: datetime | None = None,
-    activity_id: str | None = None,
+    activity_id: int | None = None,
 ) -> list[dict]:
     """Raw rows of *measurement*, oldest first, each with an ISO "time" key.
 
@@ -1931,7 +1931,7 @@ def query_latest_time(measurement: str) -> str | None:
 _GPS_MEAN_FIELDS = ("HeartRate", "Speed", "Cadence", "Power", "Altitude", "Temperature")
 
 
-def query_activity_gps_buckets(activity_id: str, points: int) -> tuple[str | None, list[dict]]:
+def query_activity_gps_buckets(activity_id: int, points: int) -> tuple[str | None, list[dict]]:
     """Averages of one activity's ActivityGPS samples over about *points* equal time buckets.
 
     The bucketing runs inside InfluxDB, so at most ~points rows are returned
@@ -1991,7 +1991,7 @@ def query_activity_gps_buckets(activity_id: str, points: int) -> tuple[str | Non
         raise ConnectionError(str(exc)) from exc
 
 
-def query_cycling_dynamics(activity_id: str) -> dict:
+def query_cycling_dynamics(activity_id: int) -> dict:
     """
     Return cycling dynamics for one activity from the CyclingDynamics measurement.
 

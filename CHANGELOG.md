@@ -11,7 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Upgraded to version 2 of the MCP Python SDK (`mcp>=2.3,<3`). Rebuild the
   image, or reinstall the requirements, when updating.
+- `activity_id` is now a number in every tool's output. The activity lists
+  already returned a number; `get_activity_details`, `get_peak_power`,
+  `get_power_zones`, `get_cycling_dynamics`, `get_activity_timeseries`,
+  `get_cycling_history` and `get_strength_sets` returned a string.
+- A non-numeric `activity_id` now returns an error instead of being looked up.
 - The server now reports its own version to MCP clients, not the SDK's.
+
+### Fixed
+
+- `get_activity_details`, `get_peak_power`, `get_power_zones`,
+  `get_cycling_dynamics`, `get_activity_timeseries` and `get_strength_sets`
+  rejected a numeric `activity_id`; they now accept a number or a string.
 
 ## [1.10.2] - 2026-12-14
 

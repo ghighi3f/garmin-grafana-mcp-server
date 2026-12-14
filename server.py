@@ -260,14 +260,14 @@ async def get_daily_recovery_tool(days: int = 7) -> dict:
 
 
 @mcp.tool()
-async def get_activity_details_tool(activity_id: str) -> dict:
+async def get_activity_details_tool(activity_id: int | str) -> dict:
     """
     Return detailed breakdown of a single activity including HR zones,
     training effect, and per-lap splits.
 
     Parameters
     ----------
-    activity_id : str
+    activity_id : int or str
         The activity ID.  Discoverable from get_recent_activities_tool
         (each activity includes an activity_id field).
 
@@ -612,7 +612,7 @@ async def get_fitness_age_tool(weeks: int = 12) -> dict:
 
 
 @mcp.tool()
-async def get_peak_power_tool(activity_id: str) -> dict:
+async def get_peak_power_tool(activity_id: int | str) -> dict:
     """
     Return peak rolling-average power efforts for a single activity.
 
@@ -621,7 +621,7 @@ async def get_peak_power_tool(activity_id: str) -> dict:
 
     Parameters
     ----------
-    activity_id : str
+    activity_id : int or str
         The activity ID.  Discoverable from get_recent_activities_tool.
 
     Returns
@@ -644,7 +644,7 @@ async def get_peak_power_tool(activity_id: str) -> dict:
 
 
 @mcp.tool()
-async def get_power_zones_tool(activity_id: str, ftp: float | None = None) -> dict:
+async def get_power_zones_tool(activity_id: int | str, ftp: float | None = None) -> dict:
     """
     Return time-in-zone distribution using Coggan 7-zone power model.
 
@@ -653,7 +653,7 @@ async def get_power_zones_tool(activity_id: str, ftp: float | None = None) -> di
 
     Parameters
     ----------
-    activity_id : str
+    activity_id : int or str
         The activity ID.  Discoverable from get_recent_activities_tool.
     ftp : float, optional
         Functional Threshold Power in watts.  Omit unless the user gives one:
@@ -708,7 +708,7 @@ async def get_power_history_tool(days: int = 30, sport_type: str = "all") -> dic
 
 
 @mcp.tool()
-async def get_cycling_dynamics_tool(activity_id: str) -> dict:
+async def get_cycling_dynamics_tool(activity_id: int | str) -> dict:
     """
     Return cycling dynamics for a single activity.
 
@@ -718,7 +718,7 @@ async def get_cycling_dynamics_tool(activity_id: str) -> dict:
 
     Parameters
     ----------
-    activity_id : str
+    activity_id : int or str
         The activity ID.  Discoverable from get_recent_activities_tool
         (each activity includes an activity_id field).
 
@@ -838,13 +838,13 @@ async def get_intraday_day_tool(date: str = "today") -> dict:
 
 
 @mcp.tool()
-async def get_activity_timeseries_tool(activity_id: str, points: int = 120) -> dict:
+async def get_activity_timeseries_tool(activity_id: int | str, points: int = 120) -> dict:
     """
     Return how heart rate, speed, power etc. developed during one activity.
 
     Parameters
     ----------
-    activity_id : str
+    activity_id : int or str
         Discoverable from get_recent_activities_tool.
     points : int
         Maximum number of equal-duration buckets.  Range: 10–500.  Default: 120.
@@ -883,13 +883,13 @@ async def get_sleep_stages_tool(date: str = "latest") -> dict:
 
 
 @mcp.tool()
-async def get_strength_sets_tool(activity_id: str | None = None, limit: int = 10) -> dict:
+async def get_strength_sets_tool(activity_id: int | str | None = None, limit: int = 10) -> dict:
     """
     Return strength training sets and their HR zones.
 
     Parameters
     ----------
-    activity_id : str, optional
+    activity_id : int or str, optional
         One session only.  Omit for the most recent sessions.
     limit : int
         Maximum sessions.  Range: 1–50.  Default: 10.

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Upgraded to version 2 of the MCP Python SDK (`mcp>=2.3,<3`). Rebuild the
+  image, or reinstall the requirements, when updating.
+- The server now reports its own version to MCP clients, not the SDK's.
+
 ## [1.10.2] - 2026-12-14
 
 ### Fixed

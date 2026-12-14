@@ -2,7 +2,7 @@
 
 ## What this project is
 
-This is a **Model Context Protocol (MCP) server** built with **FastMCP** in Python.
+This is a **Model Context Protocol (MCP) server** built with the MCP Python SDK (2.x, `MCPServer`) in Python.
 It reads Garmin health and training data from a local **InfluxDB** instance
 (populated by [garmin-grafana](https://github.com/arpanghosh8453/garmin-grafana))
 and exposes it as MCP tools for LLM clients (Claude, Copilot, etc.) to consume.
@@ -14,7 +14,7 @@ ATL/CTL/TSB. The LLM is responsible for analysis.
 ## Architecture
 
 ```text
-LLM Client  ──HTTP/SSE──▶  server.py (FastAPI + FastMCP)
+LLM Client  ──HTTP/SSE──▶  server.py (Starlette + MCPServer)
                                │
                                ▼
                            influx.py (all queries)

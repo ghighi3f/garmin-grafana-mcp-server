@@ -11,8 +11,7 @@ import asyncio
 from typing import Any
 
 import influx
-from influx import PACE_SPORTS
-from utils import safe_float, safe_int
+from utils import is_pace_sport, safe_float, safe_int, sport_matches
 
 
 # Max-based record metrics (higher = better)
@@ -67,17 +66,12 @@ def _compute_records(activities: list[dict], sport: str) -> dict:
             val = safe_float(act.get(field))
             if val is None:
                 continue
-            # Physiologically impossible avg_hr values are sensor artefacts.
-            # A true average HR ≥ 185 bpm sustained over a full activity cannot
-            # happen; cap it to avoid polluting the record with a bad reading.
-            if rec_key == "highest_avg_hr" and val >= 185:
-                continue
             current = best.get(rec_key)
             if current is None or val > current[0]:
                 best[rec_key] = (val, act)
 
         # Speed/pace metric: depends on sport type
-        if sport in PACE_SPORTS:
+        if is_pace_sport(sport):
             pace = safe_float(act.get("avg_pace_min_per_km"))
             if pace is not None and pace > 0:
                 current = best.get("fastest_avg_pace")
@@ -93,7 +87,7 @@ def _compute_records(activities: list[dict], sport: str) -> dict:
     # Build output
     records: dict[str, Any] = {}
     all_keys = list(_MAX_METRICS.keys())
-    if sport in PACE_SPORTS:
+    if is_pace_sport(sport):
         all_keys.append("fastest_avg_pace")
     else:
         all_keys.append("fastest_avg_speed")
@@ -168,7 +162,7 @@ async def get_personal_records(sport_type: str = "all") -> dict[str, Any]:
     if sport_type != "all":
         by_sport = {
             sp: acts for sp, acts in by_sport.items()
-            if sport_type in sp
+            if sport_matches(sport_type, sp)
         }
 
     if not by_sport:

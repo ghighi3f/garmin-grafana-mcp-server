@@ -122,7 +122,8 @@ async def get_stress_body_battery(days: int = 7) -> dict[str, Any]:
         days – look-back window in days (7–30, default 7)
 
     Per-day fields:
-        stress.*        – high_min, medium_min, low_min, rest_min, total_stress_min
+        stress.*        – high_min, medium_min, low_min, rest_min,
+                          total_stress_min (excl. rest), total_measured_min (incl. rest)
         body_battery.*  – at_wake, high, low, drained, charged
     Summary:
         Period averages, plus trend direction for body battery and stress.
@@ -177,8 +178,10 @@ async def get_stress_body_battery(days: int = 7) -> dict[str, Any]:
         low = row.get("stress_low_min")
         rest = row.get("stress_rest_min")
 
-        non_none = [v for v in (high, med, low, rest) if v is not None]
-        total_stress = round(sum(non_none), 1) if non_none else None
+        stressed = [v for v in (high, med, low) if v is not None]
+        total_stress = round(sum(stressed), 1) if stressed else None
+        measured = [v for v in (high, med, low, rest) if v is not None]
+        total_measured = round(sum(measured), 1) if measured else None
 
         bb_wake = row.get("body_battery_at_wake")
         bb_high = row.get("body_battery_high")
@@ -195,6 +198,7 @@ async def get_stress_body_battery(days: int = 7) -> dict[str, Any]:
                 "low_min": low,
                 "rest_min": rest,
                 "total_stress_min": total_stress,
+                "total_measured_min": total_measured,
             },
             "body_battery": {
                 "at_wake": bb_wake,

@@ -28,6 +28,53 @@ def safe_int(val, default=None):
         return default
 
 
+# Fragments of Garmin activity type keys
+_CYCLING_FRAGMENTS = ("cycl", "bik", "ride")   # road_biking, e_bike_*, virtual_ride
+_PACE_FRAGMENTS = ("run", "walk", "swim", "hik")
+
+
+def is_pace_sport(sport: str | None) -> bool:
+    """True for sports reported as pace (min/km): running, walking, swimming, hiking."""
+    sport = (sport or "").lower()
+    return any(f in sport for f in _PACE_FRAGMENTS)
+
+
+def sport_matches(requested: str | None, actual: str | None) -> bool:
+    """True when activity type *actual* satisfies the *requested* sport filter.
+
+    Substring match (so "cycling" matches "indoor_cycling"); "cycling" also
+    matches every bike type (road_biking, e_bike_*, virtual_ride ...).
+    None / "" / "all" match all.
+    """
+    if not requested or requested == "all":
+        return True
+    actual = (actual or "").lower()
+    if requested in actual:
+        return True
+    return requested == "cycling" and any(f in actual for f in _CYCLING_FRAGMENTS)
+
+
+def merge_by_time(rows: list[dict]) -> list[dict]:
+    """Merge rows sharing a timestamp (one per device) into one, oldest first.
+
+    The first non-None value of each field wins, so two devices reporting the
+    same sample are not counted twice.
+    """
+    merged: dict = {}
+    for row in rows:
+        target = merged.setdefault(row.get("time"), {})
+        for key, val in row.items():
+            if val is not None and target.get(key) is None:
+                target[key] = val
+    return [merged[t] for t in sorted(merged, key=str)]
+
+
+def mean(values, ndigits: int = 1):
+    """Rounded mean of the non-None *values*, or None when there are none."""
+    vals = [v for v in values if v is not None]
+    return round(sum(vals) / len(vals), ndigits) if vals else None
+
+
 def iso_week_label(ts) -> str | None:
     """Convert a timestamp (string or datetime) to 'YYYY-Www' label."""
     if ts is None:

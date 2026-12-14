@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `get_cycling_history` and `get_strength_sets` returned a string.
 - A non-numeric `activity_id` now returns an error instead of being looked up.
 - The server now reports its own version to MCP clients, not the SDK's.
+- `ALLOWED_HOSTS` now also protects the deprecated `/sse` endpoint (it only
+  covered `/mcp` before). If you set it and connect over `/sse`, make sure the
+  host you connect with is listed.
 
 ### Fixed
 

@@ -151,3 +151,54 @@ class TestTransportSecurity:
         settings = server._transport_security()
         assert settings.enable_dns_rebinding_protection
         assert settings.allowed_hosts == ["pi5.pi-home:*", "localhost:*"]
+
+    def test_mcp_and_sse_reject_unlisted_hosts(self, monkeypatch):
+        # Both transports hold this settings object, so changing it applies to both
+        monkeypatch.setattr(server._security, "enable_dns_rebinding_protection", True)
+        monkeypatch.setattr(server._security, "allowed_hosts", ["pi5.pi-home:*"])
+
+        async def run():
+            async with server.mcp.session_manager.run():
+                return {
+                    (path, host): await _http_status(path, host)
+                    for path in ("/mcp", "/messages/", "/messages")
+                    for host in ("pi5.pi-home:8765", "evil.example:8765")
+                }
+
+        status = asyncio.run(run())
+        for path in ("/mcp", "/messages/", "/messages"):
+            assert status[(path, "evil.example:8765")] == 421
+            # /messages without a session_id fails later, with 400
+            assert status[(path, "pi5.pi-home:8765")] in (200, 400)
+
+
+async def _http_status(path: str, host: str) -> int:
+    """Status of an MCP initialize POST to *path* with Host *host* (in-process)."""
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"}}}).encode()
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+        "method": "POST", "scheme": "http", "path": path, "raw_path": path.encode(),
+        "root_path": "", "query_string": b"", "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 8765),
+        "headers": [(b"host", host.encode()), (b"content-type", b"application/json"),
+                    (b"accept", b"application/json, text/event-stream")],
+    }
+    sent: list = []
+    done = asyncio.Event()
+    pending = [{"type": "http.request", "body": body, "more_body": False}]
+
+    async def receive():
+        if pending:
+            return pending.pop()
+        await done.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+        if message["type"] == "http.response.body" and not message.get("more_body"):
+            done.set()
+
+    await asyncio.wait_for(server.app(scope, receive, send), 10)
+    return sent[0]["status"]

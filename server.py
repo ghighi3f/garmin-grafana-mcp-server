@@ -130,7 +130,7 @@ mcp = MCPServer(
 
 
 def _transport_security() -> TransportSecuritySettings:
-    """DNS-rebinding protection for /mcp.
+    """DNS-rebinding protection for /mcp and /sse.
 
     ALLOWED_HOSTS accepts comma-separated "hostname:*" patterns.  When unset,
     protection is disabled so any hostname (e.g. pi5.pi-home) works.
@@ -988,10 +988,7 @@ async def health_check(request: Request) -> JSONResponse:
 # ── SSE transport (/sse + /messages/) ────────────────────────────────────
 # GET /sse and POST /messages/ from the SDK, plus /messages without the
 # trailing slash, which the server accepted before 1.11.
-# ALLOWED_HOSTS only covers /mcp; /sse stays open as in 1.x.
-_sse_routes = mcp.sse_app(
-    transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
-).routes
+_sse_routes = mcp.sse_app(transport_security=_security).routes
 _messages_app = next(r.app for r in _sse_routes if isinstance(r, Mount))
 _messages_alias = Route("/messages", endpoint=_messages_app, methods=["POST"])
 _messages_alias.app = _messages_app  # raw ASGI app, not a request handler

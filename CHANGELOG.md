@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-14
+
 ### Changed
 
 - Upgraded to version 2 of the MCP Python SDK (`mcp>=2.3,<3`). Rebuild the

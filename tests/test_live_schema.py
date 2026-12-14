@@ -95,7 +95,8 @@ class TestActivitySummaryFields:
     """Assert that fields our normalizers rely on still exist."""
 
     @pytest.fixture(scope="class")
-    def fields(self) -> set[str]:
+    @classmethod
+    def fields(cls) -> set[str]:
         return _field_names("ActivitySummary")
 
     @pytest.mark.parametrize("field", [
@@ -132,7 +133,8 @@ class TestActivitySummaryFields:
 class TestDailyStatsFields:
 
     @pytest.fixture(scope="class")
-    def fields(self) -> set[str]:
+    @classmethod
+    def fields(cls) -> set[str]:
         return _field_names("DailyStats")
 
     @pytest.mark.parametrize("field", [
@@ -155,7 +157,8 @@ class TestDailyStatsFields:
 class TestSleepSummaryFields:
 
     @pytest.fixture(scope="class")
-    def fields(self) -> set[str]:
+    @classmethod
+    def fields(cls) -> set[str]:
         return _field_names("SleepSummary")
 
     @pytest.mark.parametrize("field", [
@@ -180,7 +183,8 @@ class TestSleepSummaryFields:
 class TestHRVFields:
 
     @pytest.fixture(scope="class")
-    def fields(self) -> set[str]:
+    @classmethod
+    def fields(cls) -> set[str]:
         return _field_names("HRV_Intraday")
 
     def test_hrv_value_field(self, fields):
@@ -197,7 +201,8 @@ class TestHRVFields:
 class TestStressIntradayFields:
 
     @pytest.fixture(scope="class")
-    def fields(self) -> set[str]:
+    @classmethod
+    def fields(cls) -> set[str]:
         return _field_names("StressIntraday")
 
     def test_stress_level_field(self, fields):
@@ -214,7 +219,8 @@ class TestStressIntradayFields:
 class TestBodyBatteryIntradayFields:
 
     @pytest.fixture(scope="class")
-    def fields(self) -> set[str]:
+    @classmethod
+    def fields(cls) -> set[str]:
         return _field_names("BodyBatteryIntraday")
 
     def test_body_battery_level_field(self, fields):

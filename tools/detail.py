@@ -63,11 +63,6 @@ async def get_activity_details(activity_id: str) -> dict[str, Any]:
     sport = base["sport_type"] or "unknown"
 
     # Detail-only fields not covered by normalise_activity
-    moving_raw = safe_float(pick(raw, "movingDuration", "moving_duration"))
-    moving_min = round(moving_raw / 60.0, 2) if moving_raw and moving_raw > 300 else (
-        round(moving_raw, 2) if moving_raw else None
-    )
-
     max_speed_raw = safe_float(pick(raw, "maxSpeed", "max_speed"))
     max_speed_kmh = round(max_speed_raw * 3.6, 2) if max_speed_raw and max_speed_raw < 100 else (
         round(max_speed_raw, 2) if max_speed_raw else None
@@ -80,7 +75,7 @@ async def get_activity_details(activity_id: str) -> dict[str, Any]:
         "sport_type": sport,
         "distance_km": base["distance_km"],
         "duration_minutes": base["duration_minutes"],
-        "moving_duration_minutes": moving_min,
+        "moving_duration_minutes": base["moving_duration_minutes"],
         "avg_hr": base["avg_hr"],
         "max_hr": base["max_hr"],
         "avg_speed_kmh": base["avg_speed_kmh"],
@@ -95,13 +90,20 @@ async def get_activity_details(activity_id: str) -> dict[str, Any]:
         "description": pick(raw, "description"),
         "hr_zones": base["hr_zones"],
         "training_effect": None,
+        "elevation_loss_m": safe_float(raw.get("elevationLoss")),
+        "bmr_calories": safe_int(raw.get("bmrCalories")),
+        "vo2max": safe_float(raw.get("vO2MaxValue")),
+        "hr_zone_boundaries_bpm": {
+            f"zone_{i}_from": safe_int(raw.get(f"hrZoneLowBoundary_{i}")) for i in range(1, 6)
+        } if raw.get("hrZoneLowBoundary_1") is not None else None,
     }
 
     # -- 2. ActivitySession + ActivityLap + ActivityGPS stats (run concurrently) --
-    session_rows, lap_rows, gps_stats = await asyncio.gather(
+    session_rows, lap_rows, gps_stats, length_rows = await asyncio.gather(
         asyncio.to_thread(influx.query_activity_session_by_id, activity_id),
         asyncio.to_thread(influx.query_activity_laps_by_id, activity_id),
         asyncio.to_thread(influx.query_activity_gps_stats, activity_id),
+        asyncio.to_thread(_query_lengths, activity_id),
     )
     if session_rows:
         sess = session_rows[0]
@@ -114,6 +116,10 @@ async def get_activity_details(activity_id: str) -> dict[str, Any]:
         }
         if sub_sport:
             activity_out["sub_sport"] = str(sub_sport).lower().strip()
+        activity_out["sport"] = sess.get("Sport")
+        if sess.get("Pool_Length"):
+            activity_out["pool_length"] = safe_float(sess.get("Pool_Length"))
+            activity_out["pool_length_unit"] = sess.get("Pool_Length_Unit")
 
     # -- 3. Lap normalisation --
     laps = [normalise_lap(r, sport) for r in lap_rows]
@@ -140,11 +146,39 @@ async def get_activity_details(activity_id: str) -> dict[str, Any]:
     # -- 6. Analysis hints --
     analysis = _compute_analysis_hints(laps)
 
-    return {
+    result = {
         "activity": activity_out,
         "laps": laps if laps else None,
         "analysis_hints": analysis,
     }
+    if length_rows:
+        result["swim_lengths"] = _swim_lengths(length_rows)
+    return result
+
+
+def _query_lengths(activity_id: str) -> list[dict]:
+    """Swim length rows; [] on failure, like the other detail queries."""
+    try:
+        return influx.query_rows(influx.MEASUREMENT_ACTIVITY_LENGTH, activity_id=activity_id)
+    except ConnectionError:
+        return []
+
+
+def _swim_lengths(rows: list[dict]) -> list[dict]:
+    """Pool lengths in order, one per index (devices write duplicate rows)."""
+    lengths = {
+        safe_int(r.get("Index")): {
+            "index": safe_int(r.get("Index")),
+            "elapsed_seconds": safe_float(r.get("Elapsed_Time")),
+            "strokes": safe_int(r.get("Strokes")),
+            "stroke": r.get("Swim_Stroke"),
+            "avg_speed_m_per_s": safe_float(r.get("Avg_Speed")),
+            "avg_cadence": safe_float(r.get("Avg_Cadence")),
+            "calories": safe_int(r.get("Calories")),
+        }
+        for r in rows
+    }
+    return [lengths[i] for i in sorted(lengths, key=lambda i: i or 0)]
 
 
 def _weighted_avg(laps: list[dict], field: str) -> float | None:

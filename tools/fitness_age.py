@@ -10,7 +10,7 @@ import asyncio
 from typing import Any
 
 import influx
-from utils import safe_float, iso_week_label, week_start_from_label
+from utils import safe_float, week_start_from_label
 
 
 async def get_fitness_age(weeks: int = 12) -> dict[str, Any]:
@@ -42,7 +42,7 @@ async def get_fitness_age(weeks: int = 12) -> dict[str, Any]:
     by_week: dict[str, dict] = {}
     for r in raw_rows:
         ts = r.get("time") or r.get("_time")
-        label = iso_week_label(ts)
+        label = influx.bucket_week_label(ts)
         if not label:
             continue
 

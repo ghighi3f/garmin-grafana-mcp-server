@@ -8,10 +8,11 @@ Pure data retrieval — no planning logic.
 from __future__ import annotations
 
 import asyncio
+from datetime import date as date_cls, datetime, timedelta, timezone
 from typing import Any
 
 import influx
-from utils import safe_float, compute_trend
+from utils import compute_trend, mean, merge_by_time, safe_float, safe_int
 
 
 async def get_sleep_physiology(days: int = 7) -> dict[str, Any]:
@@ -119,3 +120,83 @@ async def get_sleep_physiology(days: int = 7) -> dict[str, Any]:
     }
 
     return {"nights": nights, "summary": summary}
+
+
+_STAGES = {0: "deep", 1: "light", 2: "rem", 3: "awake"}
+
+
+def build_stage_timeline(rows: list[dict]) -> dict[str, Any]:
+    """Stage timeline, minutes per stage and mean movement from merged SleepIntraday rows.
+
+    Only rows with SleepStageSeconds start a stage; the fetcher's duplicate
+    end-of-night point has no duration and is ignored.
+    """
+    def _ts(row):
+        return datetime.fromisoformat(row["time"].replace("Z", "+00:00"))
+
+    movement = [
+        (_ts(r), v) for r in rows
+        if (v := safe_float(r.get("SleepMovementActivityLevel"))) is not None and v >= 0
+    ]
+    timeline, totals, all_movement = [], {}, []
+    for row in rows:
+        seconds = safe_float(row.get("SleepStageSeconds"))
+        if seconds is None:
+            continue
+        start = _ts(row)
+        end = start + timedelta(seconds=seconds)
+        stage = _STAGES.get(safe_int(row.get("SleepStageLevel")), "unmeasured")
+        during = [v for ts, v in movement if start <= ts < end]
+        all_movement += during
+        totals[stage] = totals.get(stage, 0.0) + seconds
+        timeline.append({
+            "start": start.astimezone(influx.QUERY_TZ).strftime("%H:%M"),
+            "stage": stage,
+            "minutes": round(seconds / 60.0, 1),
+            "avg_movement": mean(during, 2),
+        })
+
+    return {
+        "stage_minutes": {k: round(v / 60.0, 1) for k, v in totals.items()},
+        "avg_movement": mean(all_movement, 2),
+        "timeline": timeline,
+    }
+
+
+async def get_sleep_stages(date: str = "latest") -> dict[str, Any]:
+    """Return the stage timeline of the night that ended on *date*."""
+    text = (date or "latest").strip().lower()
+    try:
+        if text != "latest":
+            date_cls.fromisoformat(text)
+    except ValueError:
+        return {"error": "date must be 'latest' or YYYY-MM-DD (the wake-up date)"}
+
+    def _fetch():
+        since = datetime.now(timezone.utc) - timedelta(days=7)
+        if text != "latest":
+            since = datetime.fromisoformat(text).replace(tzinfo=influx.QUERY_TZ) - timedelta(days=1)
+        nights = [
+            r for r in influx.query_rows(influx.MEASUREMENT_SLEEP_SUMMARY, since)
+            if text == "latest" or influx._utc_to_local_date(r["time"]) == text
+        ]
+        if not nights:
+            return None, []
+        wake = nights[-1]["time"]
+        end = datetime.fromisoformat(wake.replace("Z", "+00:00"))
+        rows = influx.query_rows(
+            influx.MEASUREMENT_SLEEP_INTRADAY, end - timedelta(hours=18), end + timedelta(minutes=1)
+        )
+        return wake, merge_by_time(rows)
+
+    try:
+        wake, rows = await asyncio.to_thread(_fetch)
+    except ConnectionError as exc:
+        return {"error": "InfluxDB connection failed", "detail": str(exc)}
+
+    if wake is None:
+        return {"data_note": "No sleep recorded for that date", "timeline": []}
+    result = build_stage_timeline(rows)
+    if not result["timeline"]:
+        result["data_note"] = "No sleep stage data for this night"
+    return {"date": influx._utc_to_local_date(wake), **result}

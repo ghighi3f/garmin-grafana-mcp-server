@@ -10,7 +10,7 @@ import asyncio
 from typing import Any
 
 import influx
-from utils import iso_week_label, safe_float
+from utils import safe_float
 from utils import compute_trend
 
 
@@ -60,9 +60,7 @@ async def get_lactate_threshold_trend(weeks: int = 12) -> dict[str, Any]:
     weekly: list[dict[str, Any]] = []
     for r in rows:
         ts = r.get("time") or r.get("_time")
-        if ts and hasattr(ts, "isoformat"):
-            ts = ts.isoformat()
-        label = iso_week_label(str(ts)) if ts else None
+        label = influx.bucket_week_label(ts)
         val = safe_float(r.get("hr_threshold") or r.get("last") or r.get("_value"))
         if val is not None:
             weekly.append({
@@ -81,7 +79,7 @@ async def get_lactate_threshold_trend(weeks: int = 12) -> dict[str, Any]:
 
     # Trend: higher LTHR = better cardiovascular adaptation
     values = [w["hr_threshold_running"] for w in weekly if w["hr_threshold_running"] is not None]
-    trend = compute_trend(list(reversed(values)), higher_is_better=True) if len(values) >= 2 else "stable"
+    trend = compute_trend(values, higher_is_better=True) if len(values) >= 2 else "stable"
     change_bpm = round(values[0] - values[-1], 1) if len(values) >= 2 else None
 
     current_week = weekly[0]

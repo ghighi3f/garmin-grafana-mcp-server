@@ -18,10 +18,11 @@ Provides per-activity:
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import influx
-from utils import safe_float
+from utils import mean, pick, safe_float, week_start_from_label
 
 
 async def get_cycling_dynamics(activity_id: str) -> dict[str, Any]:
@@ -107,3 +108,62 @@ async def get_cycling_dynamics(activity_id: str) -> dict[str, Any]:
             },
         },
     }
+
+
+def build_cycling_history(rows: list[dict]) -> dict[str, Any]:
+    """Per-ride entries (newest first) and weekly TSS from CyclingDynamics rows."""
+    rides: dict[str, dict] = {}
+    for row in rows:
+        aid = str(pick(row, "ActivityID", "Activity_ID"))
+        target = rides.setdefault(aid, {})
+        for key, val in row.items():
+            if val is not None:
+                target.setdefault(key, val)
+
+    entries = []
+    for aid, row in rides.items():
+        balance = safe_float(row.get("left_right_balance"))
+        entries.append({
+            "activity_id": aid,
+            "date": influx._utc_to_local_date(row.get("time")),
+            "sport_type": row.get("ActivityName"),
+            "normalized_power": safe_float(row.get("normalized_power")),
+            "training_stress_score": safe_float(row.get("training_stress_score")),
+            "intensity_factor": safe_float(row.get("intensity_factor")),
+            "left_pct": balance,
+            "right_pct": round(100.0 - balance, 2) if balance is not None else None,
+            "_time": row.get("time"),
+        })
+    entries.sort(key=lambda e: e["_time"], reverse=True)
+
+    weeks: dict[str, list[dict]] = {}
+    for entry in entries:
+        weeks.setdefault(influx.local_week_label(entry.pop("_time")), []).append(entry)
+
+    return {
+        "rides": entries,
+        "weeks": [
+            {
+                "week_label": label,
+                "week_start_date": week_start_from_label(label),
+                "rides": len(items),
+                "total_tss": round(sum(e["training_stress_score"] or 0.0 for e in items), 1),
+                "avg_intensity_factor": mean((e["intensity_factor"] for e in items), 3),
+                "avg_normalized_power": mean(e["normalized_power"] for e in items),
+            }
+            for label, items in weeks.items()
+        ],
+    }
+
+
+async def get_cycling_history(days: int = 90) -> dict[str, Any]:
+    """Return NP / TSS / IF / balance per ride and per week."""
+    days = max(7, min(days, 730))
+    start = datetime.now(timezone.utc) - timedelta(days=days)
+    try:
+        rows = await asyncio.to_thread(influx.query_rows, influx.MEASUREMENT_CYCLING_DYNAMICS, start)
+    except ConnectionError as exc:
+        return {"error": "InfluxDB connection failed", "detail": str(exc)}
+    if not rows:
+        return {"data_note": "No CyclingDynamics data in this period", "rides": [], "weeks": []}
+    return {"period_days": days, **build_cycling_history(rows)}

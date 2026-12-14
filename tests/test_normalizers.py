@@ -5,9 +5,11 @@ These tests are fully offline — they use static dicts mimicking raw InfluxDB
 rows and never create a database connection.
 """
 
+import asyncio
 import datetime
 import pytest
 
+import influx
 from influx import (
     normalise_activity,
     normalise_daily_stats,
@@ -23,6 +25,16 @@ from tools.stress import (
     _synthesize_today_row,
 )
 from tools.records import _compute_records
+from utils import is_pace_sport, merge_by_time, sport_matches
+from tools.compare import build_comparison
+from tools.cycling_dynamics import build_cycling_history
+from tools.device import build_gear
+from tools.intraday import bucket_by_hour
+from tools.lactate import get_lactate_threshold_trend
+from tools.power import get_power_zones
+from tools.sleep_physiology import build_stage_timeline
+from tools.strength import build_sessions
+from tools.timeseries import format_buckets
 
 
 # ===================================================================
@@ -932,3 +944,213 @@ class TestComputeRecords:
         assert records["longest_duration"]["value"] == 28.0
         assert records["fastest_avg_speed"]["value"] == 20.0
         assert records["highest_avg_power"] is None
+
+
+# ===================================================================
+# Audit fixes and the tools added with them
+# ===================================================================
+
+class TestSportMatches:
+    def test_cycling_includes_road_and_virtual_rides(self):
+        for sport in ("cycling", "indoor_cycling", "gravel_cycling", "road_biking", "virtual_ride",
+                      "e_bike_mountain", "cyclocross", "mountain_biking"):
+            assert sport_matches("cycling", sport), sport
+
+    def test_cycling_excludes_other_sports(self):
+        assert not sport_matches("cycling", "walking")
+
+    def test_all_and_substring(self):
+        assert sport_matches("all", "walking")
+        assert sport_matches(None, "walking")
+        assert sport_matches("running", "treadmill_running")
+
+
+class TestPaceSportsGarminNames:
+    def test_garmin_type_keys_report_pace(self):
+        for sport in ("walking", "lap_swimming", "open_water_swimming", "treadmill_running"):
+            out = normalise_activity({"activityType": sport, "averageSpeed": 1.5})
+            assert out["avg_pace_min_per_km"] is not None and out["avg_speed_kmh"] is None, sport
+
+
+class TestActivityDedupAndBackfill:
+    ROWS = [
+        {"time": "t3", "Activity_ID": 2, "activityType": "No Activity"},
+        {"time": "t2", "Activity_ID": 2, "activityType": "cycling"},
+        {"time": "t2", "Activity_ID": 2, "activityType": "cycling", "distance": 1000},
+        {"time": "t1", "Activity_ID": 1, "activityType": "walking"},
+    ]
+
+    def test_drops_end_markers_and_keeps_richest_row(self):
+        out = influx._dedup_activities(self.ROWS)
+        assert [r["Activity_ID"] for r in out] == [2, 1]
+        assert out[0]["distance"] == 1000
+
+    def test_limit_applies_after_dedup(self, monkeypatch):
+        monkeypatch.setattr(influx, "_query_activity_rows", lambda days: influx._dedup_activities(self.ROWS))
+        monkeypatch.setattr(influx, "_query_all_lap_power", lambda since=None: {"2": (200.0, 85.0)})
+        out = influx.query_recent_activities(90, None, 2)
+        assert len(out) == 2
+        assert (out[0]["avg_power"], out[0]["avg_cadence"]) == (200.0, 85.0)
+        assert out[1]["avg_power"] is None
+
+    def test_intensity_minutes(self):
+        out = normalise_activity({"moderateIntensityMinutes": 12, "vigorousIntensityMinutes": 3})
+        assert (out["moderate_intensity_min"], out["vigorous_intensity_min"]) == (12.0, 3.0)
+
+
+class TestWeekLabels:
+    def test_bucket_starting_monday_local_midnight(self):
+        # Monday 14 Dec 2026 00:00 at UTC+2 is still Sunday in UTC
+        assert influx.bucket_week_label("2026-12-13T22:00:00Z") == "2026-W51"
+        assert influx.bucket_week_label("2026-12-14T00:00:00Z") == "2026-W51"
+
+
+class TestLactateTrendDirection:
+    def test_rising_values_are_improving(self, monkeypatch):
+        rows = [{"time": f"2026-{m:02d}-15T00:00:00Z", "hr_threshold": v}
+                for m, v in ((7, 150), (8, 155), (9, 180), (10, 190))]
+        monkeypatch.setattr(influx, "query_lactate_threshold", lambda weeks: rows)
+        out = asyncio.run(get_lactate_threshold_trend(52))
+        assert (out["trend"], out["change_bpm"]) == ("improving", 40.0)
+
+
+class TestMergeByTime:
+    def test_two_devices_count_once(self):
+        rows = [{"time": "b", "StepsCount": 5, "Device": "x"}, {"time": "a", "StepsCount": 3},
+                {"time": "b", "StepsCount": 5, "Device": "y"}]
+        assert [r["StepsCount"] for r in merge_by_time(rows)] == [3, 5]
+
+
+class TestBucketByHour:
+    def test_summaries(self):
+        t = datetime.datetime(2026, 12, 1, 9, 0)
+        out = bucket_by_hour({"steps": [(t, 10.0), (t, 5.0)], "stress": [(t, -1.0), (t, 40.0)], "hrv": []})
+        assert out["hours"] == [{"hour": "09:00", "steps": 15, "stress": 40.0, "hrv": None}]
+
+
+class TestFormatBuckets:
+    def test_converts_units_and_offsets(self):
+        rows = [
+            {"time": "2026-12-01T09:59:50Z", "Speed": 5.0, "HeartRate": 105.0, "Distance": 50.0},
+            {"time": "2026-12-01T10:02:00Z", "Speed": None, "HeartRate": 125.0, "Distance": 1500.0},
+            {"time": "2026-12-01T10:04:00Z"},
+        ]
+        out = format_buckets("2026-12-01T10:00:00Z", rows)
+        assert [b["minute"] for b in out] == [0.0, 2.0]
+        assert out[0]["speed_kmh"] == 18.0 and "power_w" not in out[0]
+        assert out[1]["distance_km"] == 1.5 and "speed_kmh" not in out[1]
+
+
+class TestStageTimeline:
+    def test_totals_ignore_terminal_point(self):
+        rows = [
+            {"time": "2026-12-01T01:00:00Z", "SleepStageLevel": 0, "SleepStageSeconds": 600,
+             "SleepMovementActivityLevel": 1.0},
+            {"time": "2026-12-01T01:10:00Z", "SleepStageLevel": 2, "SleepStageSeconds": 300},
+            {"time": "2026-12-01T01:15:00Z", "SleepStageLevel": 2},
+        ]
+        out = build_stage_timeline(rows)
+        assert out["stage_minutes"] == {"deep": 10.0, "rem": 5.0}
+        assert len(out["timeline"]) == 2
+
+
+class TestCyclingHistory:
+    def test_devices_do_not_double_tss(self):
+        row = {"time": "2026-12-01T10:00:00Z", "ActivityID": "1", "training_stress_score": 50.0,
+               "normalized_power": 180.0, "intensity_factor": 0.75}
+        out = build_cycling_history([row, dict(row)])
+        assert len(out["rides"]) == 1 and out["weeks"][0]["total_tss"] == 50.0
+
+
+class TestBuildComparison:
+    def test_windows_exclude_today(self):
+        daily = [{"date": f"2026-12-{d:02d}", "resting_hr": d} for d in (10, 11, 12, 13, 14)]
+        out = build_comparison(2, datetime.date(2026, 12, 14), [], daily, [])
+        assert out["current_period"]["from"] == "2026-12-12"
+        assert out["comparison"]["avg_resting_hr"] == {
+            "current": 12.5, "previous": 10.5, "change": 2.0, "change_pct": 19.0}
+
+
+class TestStrengthSessions:
+    def test_groups_and_drops_placeholder_weight(self):
+        row = {"time": "2024-09-08T10:00:00Z", "Activity_ID": 1, "SetOrder": 1, "Reps": 30,
+               "Weight_kg": -0.001, "ExerciseLabel": "PUSH_UP"}
+        out = build_sessions([row, dict(row)], [])
+        assert out[0]["total_sets"] == 1 and out[0]["sets"][0]["weight_kg"] is None
+
+
+class TestPowerZonesFtp:
+    def test_uses_garmin_figure(self, monkeypatch):
+        monkeypatch.setattr(influx, "query_activity_ftp", lambda aid: None)
+        monkeypatch.setattr(influx, "query_latest_ftp", lambda: 300.0)
+        monkeypatch.setattr(influx, "query_activity_gps_power_raw", lambda aid: [150, 300])
+        out = asyncio.run(get_power_zones("1"))
+        assert (out["ftp_used"], out["ftp_source"]) == (300.0, "garmin_latest")
+
+    def test_no_figure_asks_instead_of_assuming(self, monkeypatch):
+        monkeypatch.setattr(influx, "query_activity_ftp", lambda aid: None)
+        monkeypatch.setattr(influx, "query_latest_ftp", lambda: None)
+        out = asyncio.run(get_power_zones("1"))
+        assert out["zones"] is None and "ftp_used" not in out
+
+
+class TestBuildGear:
+    def test_latest_snapshot_and_no_limit(self):
+        rows = [
+            {"time": "2026-12-13T00:00:00Z", "GearName": "a", "TotalDistance": 1000, "MaximumDistance": 0},
+            {"time": "2026-12-14T00:00:00Z", "GearName": "a", "TotalDistance": 2000, "MaximumDistance": 0},
+        ]
+        (gear,) = build_gear(rows)
+        assert gear["total_distance_km"] == 2.0 and gear["used_pct"] is None
+
+
+class TestHighAverageHrRecord:
+    def test_high_average_hr_is_kept(self):
+        acts = [{"activity_id": 1, "timestamp": "2026-01-01T10:00:00Z", "avg_hr": 192.0}]
+        assert _compute_records(acts, "running")["highest_avg_hr"]["value"] == 192.0
+
+
+class TestIsPaceSport:
+    def test_pace_types(self):
+        for sport in ("running", "virtual_run", "track_running", "speed_walking", "hiking", "lap_swimming"):
+            assert is_pace_sport(sport), sport
+
+    def test_speed_types(self):
+        for sport in ("cycling", "road_biking", "rowing", "kayaking", "stand_up_paddleboarding_v2"):
+            assert not is_pace_sport(sport), sport
+
+
+class TestDedupMarkerOnSportType:
+    def test_marker_under_sport_type_is_dropped(self):
+        rows = [{"time": "t", "Activity_ID": 1, "sport_type": "No Activity"}]
+        assert influx._dedup_activities(rows) == []
+
+
+class TestIntradayNoReading:
+    def test_negative_breathing_values_ignored(self):
+        t = datetime.datetime(2026, 12, 1, 9, 0)
+        out = bucket_by_hour({"breathing": [(t, -1.0), (t, -2.0), (t, 12.0), (t, 14.0)]})
+        assert out["hours"][0]["breathing"] == 13.0
+
+    def test_repeated_dst_hour_stays_separate(self):
+        tz = influx.QUERY_TZ
+        first = datetime.datetime(2026, 10, 25, 3, 30, tzinfo=tz)
+        second = datetime.datetime(2026, 10, 25, 3, 30, fold=1, tzinfo=tz)
+        out = bucket_by_hour({"steps": [(first, 10.0), (second, 20.0)]})
+        assert [h["steps"] for h in out["hours"]] == [10, 20]
+
+
+class TestPowerZonesActivityFtp:
+    def test_prefers_the_rides_own_ftp(self, monkeypatch):
+        monkeypatch.setattr(influx, "query_activity_ftp", lambda aid: 200.0)
+        monkeypatch.setattr(influx, "query_latest_ftp", lambda: 238.0)
+        monkeypatch.setattr(influx, "query_activity_gps_power_raw", lambda aid: [150])
+        out = asyncio.run(get_power_zones("1"))
+        assert (out["ftp_used"], out["ftp_source"]) == (200.0, "garmin_activity")
+
+
+class TestFluxWeekStart:
+    def test_is_local_monday_midnight(self):
+        start = datetime.datetime.fromisoformat(influx._flux_week_start(20).replace("Z", "+00:00"))
+        local = start.astimezone(influx.QUERY_TZ)
+        assert (local.weekday(), local.hour, local.minute) == (0, 0, 0)

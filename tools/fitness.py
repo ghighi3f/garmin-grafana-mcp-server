@@ -9,7 +9,7 @@ import asyncio
 from typing import Any
 
 import influx
-from utils import safe_float, pick, iso_week_label, week_start_from_label
+from utils import safe_float, pick, sport_matches, week_start_from_label
 
 
 # ---------------------------------------------------------------------------
@@ -34,7 +34,7 @@ def _index_by_week(rows: list[dict], value_extractor) -> dict[str, Any]:
     by_week: dict[str, Any] = {}
     for r in rows:
         ts = r.get("time") or r.get("_time")
-        label = iso_week_label(ts)
+        label = influx.bucket_week_label(ts)
         if label:
             val = value_extractor(r)
             if val is not None:
@@ -87,7 +87,9 @@ async def get_fitness_trend(weeks: int = 12) -> dict[str, Any]:
             "time_10k": _format_race_time(t10k),
             "time_10k_seconds": t10k,
             "time_half_marathon": _format_race_time(thalf),
+            "time_half_marathon_seconds": thalf,
             "time_marathon": _format_race_time(tmar),
+            "time_marathon_seconds": tmar,
         }
 
     race_by_week = _index_by_week(race_rows, _extract_race)
@@ -98,7 +100,7 @@ async def get_fitness_trend(weeks: int = 12) -> dict[str, Any]:
             return None
         # Stored in grams if > 200 (heuristic: nobody weighs 200+ kg)
         kg = round(raw / 1000.0, 1) if raw > 200 else round(raw, 1)
-        return {"weight_kg": kg}
+        return {"weight_kg": kg, "bmi": safe_float(r.get("bmi"))}
 
     weight_by_week = _index_by_week(weight_rows, _extract_weight)
 
@@ -132,6 +134,7 @@ async def get_fitness_trend(weeks: int = 12) -> dict[str, Any]:
             "vo2max_cycling": vo2.get("cycling") if isinstance(vo2, dict) else None,
             "race_predictions": race,
             "weight_kg": wt.get("weight_kg") if isinstance(wt, dict) else None,
+            "bmi": wt.get("bmi") if isinstance(wt, dict) else None,
             "avg_resting_hr": rhr_by_week.get(label),
         })
 
@@ -200,7 +203,7 @@ async def get_training_zones(days: int = 30, sport_type: str = "all") -> dict[st
         sport_type = "all"
 
     try:
-        raw_rows = await asyncio.to_thread(influx.query_activity_hr_zones, days, days * 5)
+        raw_rows = await asyncio.to_thread(influx.query_activity_hr_zones, days)
     except ConnectionError as exc:
         return {
             "error": "InfluxDB connection failed",
@@ -232,7 +235,7 @@ async def get_training_zones(days: int = 30, sport_type: str = "all") -> dict[st
         if row_sport is None:
             continue
 
-        if sport_type and sport_type != "all" and sport_type not in row_sport:
+        if not sport_matches(sport_type, row_sport):
             continue
 
         zones = []

@@ -65,7 +65,8 @@ def _fetch_day(day: date_cls) -> dict[str, list[tuple[datetime, float]]]:
     series: dict[str, list[tuple[datetime, float]]] = {}
     for metric, (measurement, field) in _SERIES.items():
         samples = []
-        for row in merge_by_time(influx.query_rows(measurement, start, end)):
+        highest = (field,) if metric == "steps" else ()
+        for row in merge_by_time(influx.query_rows(measurement, start, end), highest):
             value = safe_float(row.get(field))
             if value is None:
                 continue

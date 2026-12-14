@@ -54,17 +54,21 @@ def sport_matches(requested: str | None, actual: str | None) -> bool:
     return requested == "cycling" and any(f in actual for f in _CYCLING_FRAGMENTS)
 
 
-def merge_by_time(rows: list[dict]) -> list[dict]:
+def merge_by_time(rows: list[dict], highest: tuple[str, ...] = ()) -> list[dict]:
     """Merge rows sharing a timestamp (one per device) into one, oldest first.
 
     The first non-None value of each field wins, so two devices reporting the
-    same sample are not counted twice.
+    same sample are not counted twice.  For the fields named in *highest* the
+    largest value wins instead: counters such as steps can differ between
+    copies, the lower one being an earlier, incomplete snapshot.
     """
     merged: dict = {}
     for row in rows:
         target = merged.setdefault(row.get("time"), {})
         for key, val in row.items():
-            if val is not None and target.get(key) is None:
+            if val is None:
+                continue
+            if target.get(key) is None or (key in highest and val > target[key]):
                 target[key] = val
     return [merged[t] for t in sorted(merged, key=str)]
 

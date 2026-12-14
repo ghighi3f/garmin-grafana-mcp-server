@@ -947,8 +947,9 @@ def _non_null_count(row: dict) -> int:
 def _dedup_rows(rows: list[dict], key: str = "time") -> list[dict]:
     """
     Remove duplicate rows caused by garmin-grafana writing one row per
-    device (e.g. Edge 540 + Forerunner 165).  When duplicates exist,
-    keeps the row with the most populated fields.
+    device (e.g. Edge 540 + Forerunner 165).  When duplicates exist, keeps
+    the row with the most steps (a lower count is an earlier, incomplete
+    snapshot), then the one with the most populated fields.
     """
     groups: dict[Any, list[dict]] = {}
     for r in rows:
@@ -956,7 +957,9 @@ def _dedup_rows(rows: list[dict], key: str = "time") -> list[dict]:
         groups.setdefault(k, []).append(r)
     out: list[dict] = []
     for group in groups.values():
-        best = max(group, key=_non_null_count) if len(group) > 1 else group[0]
+        best = max(
+            group, key=lambda r: (safe_float(r.get("totalSteps")) or 0.0, _non_null_count(r))
+        ) if len(group) > 1 else group[0]
         out.append(best)
     return out
 
